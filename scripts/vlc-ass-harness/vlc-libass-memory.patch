@@ -1,0 +1,214 @@
+diff --git a/modules/codec/libass.c b/modules/codec/libass.c
+index f88e1346..3f9fba10 100644
+--- a/modules/codec/libass.c
++++ b/modules/codec/libass.c
+@@ -39,6 +39,9 @@
+ #include <vlc_codec.h>
+ #include <vlc_input.h>
+ #include <vlc_dialog.h>
++#ifdef __APPLE__
++# include <TargetConditionals.h>
++#endif
+ #include <vlc_stream.h>
+ #include <vlc_messages.h>
+ 
+@@ -59,6 +62,19 @@ static int  Create ( vlc_object_t * );
+ static void Destroy( vlc_object_t * );
+ 
+ #define TEXT_SSA_FONTSDIR   N_("Additional fonts directory")
++#define TEXT_SSA_CACHE_MB   N_("Rendering cache size (MB)")
++#define LONGTEXT_SSA_CACHE_MB N_("Upper bound of libass' bitmap cache, in MB; " \
++    "the composite cache gets half of it. 0 keeps libass' default (128 MB).")
++#define TEXT_SSA_MAX_HEIGHT N_("Maximum rendering height")
++#define LONGTEXT_SSA_MAX_HEIGHT N_("Render at most this many lines and let " \
++    "the display scale the result up (0: render at display size).")
++#if defined(__APPLE__) && !TARGET_OS_OSX || defined(__ANDROID__)
++# define SSA_CACHE_MB_DEFAULT 32
++# define SSA_MAX_HEIGHT_DEFAULT 1080
++#else
++# define SSA_CACHE_MB_DEFAULT 0
++# define SSA_MAX_HEIGHT_DEFAULT 0
++#endif
+ 
+ vlc_module_begin ()
+     set_shortname( N_("Subtitles (advanced)"))
+@@ -67,6 +83,10 @@ vlc_module_begin ()
+     set_subcategory( SUBCAT_INPUT_SCODEC )
+     set_callbacks( Create, Destroy )
+     add_string("ssa-fontsdir", NULL, TEXT_SSA_FONTSDIR, NULL)
++    add_integer("ssa-cache-mb", SSA_CACHE_MB_DEFAULT, TEXT_SSA_CACHE_MB,
++                LONGTEXT_SSA_CACHE_MB)
++    add_integer("ssa-max-height", SSA_MAX_HEIGHT_DEFAULT, TEXT_SSA_MAX_HEIGHT,
++                LONGTEXT_SSA_MAX_HEIGHT)
+ vlc_module_end ()
+ 
+ /*****************************************************************************
+@@ -80,6 +100,7 @@ typedef struct
+ {
+     vlc_tick_t     i_last_pts;
+     vlc_tick_t     i_max_stop;
++    unsigned       i_max_height; /* 0: render at display size */
+ 
+     /* The following fields of decoder_sys_t are shared between decoder and spu units */
+     vlc_mutex_t    lock;
+@@ -147,6 +168,7 @@ static int Create( vlc_object_t *p_this )
+     p_sys->i_refcount = 1;
+     p_sys->i_last_pts = VLC_TICK_INVALID;
+     p_sys->i_max_stop = VLC_TICK_INVALID;
++    p_sys->i_max_height = var_InheritInteger( p_dec, "ssa-max-height" );
+     p_sys->p_library  = NULL;
+     p_sys->p_renderer = NULL;
+     p_sys->p_track    = NULL;
+@@ -217,6 +239,14 @@ static int Create( vlc_object_t *p_this )
+         return VLC_EGENERIC;
+     }
+ 
++    /* libass defaults to 128 MB of bitmap cache plus 64 MB of composite
++     * cache. VLC renders at display resolution (4K on an Apple TV), where
++     * heavy typesetting fills both within seconds and they stay full for the
++     * lifetime of the track. Keep them bounded. */
++    const int64_t i_cache_mb = var_InheritInteger( p_dec, "ssa-cache-mb" );
++    if( i_cache_mb > 0 )
++        ass_set_cache_limits( p_renderer, 0, i_cache_mb );
++
+     ass_set_use_margins( p_renderer, false);
+     //if( false )
+     //    ass_set_margins( p_renderer, int t, int b, int l, int r);
+@@ -360,7 +390,16 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+         return VLCDEC_SUCCESS;
+     }
+ 
+-    if( p_block->i_pts != p_sys->i_last_pts )
++    /* The updater renders the whole track at the display date, so an
++     * already queued subpicture that covers this event will show it too.
++     * Only queue a new one when the event outlives every queued subpicture:
++     * each queued subpicture is pre-rendered by the spu core (full display
++     * size RGBA regions held until it is shown), so karaoke with a new
++     * timestamp every few frames would otherwise keep dozens alive. */
++    const vlc_tick_t i_stop = p_block->i_pts + p_block->i_length;
++    if( p_block->i_pts != p_sys->i_last_pts &&
++        ( p_sys->i_max_stop == VLC_TICK_INVALID || i_stop > p_sys->i_max_stop ||
++          p_block->i_pts < p_sys->i_last_pts /* discontinuity */ ) )
+     {
+         libass_spu_updater_sys_t *p_spu_sys = malloc( sizeof(*p_spu_sys) );
+         if( !p_spu_sys )
+@@ -433,11 +472,24 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
+                      p_fmt_src->i_visible_height != cfg->previous.video_src->i_visible_height;
+     bool b_fmt_dst = !video_format_IsSimilar(cfg->previous.video_dst, p_fmt_dst);
+ 
++    /* Rendering at display size makes every bitmap libass and VLC allocate,
++     * convert and copy scale with the screen: 4x the pixels of 1080p on a 4K
++     * TV, for every update of every frame of a karaoke. Render at most
++     * i_max_height lines; the core then places the regions scaled and the
++     * display scales them while compositing. */
++    unsigned i_width = p_fmt_dst->i_visible_width;
++    unsigned i_height = p_fmt_dst->i_visible_height;
++    if( p_sys->i_max_height > 0 && i_height > p_sys->i_max_height )
++    {
++        i_width = (uint64_t)i_width * p_sys->i_max_height / i_height;
++        i_height = p_sys->i_max_height;
++    }
++
+     vlc_mutex_lock( &p_sys->lock );
+ 
+     if( b_fmt_src || b_fmt_dst )
+     {
+-        ass_set_frame_size( p_sys->p_renderer, p_fmt_dst->i_visible_width, p_fmt_dst->i_visible_height );
++        ass_set_frame_size( p_sys->p_renderer, i_width, i_height );
+ #if LIBASS_VERSION > 0x01010000
+         ass_set_storage_size( p_sys->p_renderer, p_fmt_src->i_visible_width, p_fmt_src->i_visible_height );
+ #endif
+@@ -466,8 +518,8 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
+     vlc_spu_regions_Clear( &p_subpic->regions );
+ 
+     /* */
+-    p_subpic->i_original_picture_height = p_fmt_dst->i_visible_height;
+-    p_subpic->i_original_picture_width = p_fmt_dst->i_visible_width;
++    p_subpic->i_original_picture_height = i_height;
++    p_subpic->i_original_picture_width = i_width;
+ 
+     /* XXX to improve efficiency we merge regions that are close minimizing
+      * the lost surface.
+@@ -476,7 +528,7 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
+      * it looks ugly (text unaligned).
+      */
+     rectangle_t region[4];
+-    const int i_region = BuildRegions( region, ARRAY_SIZE(region), p_img, p_fmt_dst->i_width, p_fmt_dst->i_height );
++    const int i_region = BuildRegions( region, ARRAY_SIZE(region), p_img, i_width, i_height );
+ 
+     if( i_region <= 0 )
+     {
+diff --git a/modules/video_output/apple/VLCSampleBufferDisplay.m b/modules/video_output/apple/VLCSampleBufferDisplay.m
+index c59e87bd..0f89e991 100644
+--- a/modules/video_output/apple/VLCSampleBufferDisplay.m
++++ b/modules/video_output/apple/VLCSampleBufferDisplay.m
+@@ -1186,6 +1186,12 @@ static CGRect RegionBackingFrame(unsigned display_height,
+     );
+ }
+ 
++static void ReleaseRegionPicture(void *info, const void *data, size_t size)
++{
++    VLC_UNUSED(data); VLC_UNUSED(size);
++    picture_Release(info);
++}
++
+ static void UpdateSubpictureRegions(vout_display_t *vd,
+                                     const vlc_render_subpicture *subpicture)
+ {
+@@ -1199,20 +1205,25 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     const struct subpicture_region_rendered *r;
+     vlc_vector_foreach(r, &subpicture->regions) {
+-        CFIndex length = r->p_picture->format.i_height * r->p_picture->p->i_pitch;
++        picture_t *pic = r->p_picture;
++        CFIndex length = pic->format.i_height * pic->p->i_pitch;
+         const size_t pixels_offset =
+-                r->p_picture->format.i_y_offset * r->p_picture->p->i_pitch +
+-                r->p_picture->format.i_x_offset * r->p_picture->p->i_pixel_pitch;
+-
+-        CFDataRef data = CFDataCreate(
+-            NULL,
+-            r->p_picture->p->p_pixels + pixels_offset,
+-            length - pixels_offset);
+-        CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
++                pic->format.i_y_offset * pic->p->i_pitch +
++                pic->format.i_x_offset * pic->p->i_pixel_pitch;
++
++        /* Region pictures are immutable once rendered (updaters allocate new
++         * ones), so reference the pixels instead of copying a display-sized
++         * buffer for every region of every update. */
++        CGDataProviderRef provider = CGDataProviderCreateWithData(
++            picture_Hold(pic), pic->p->p_pixels + pixels_offset,
++            length - pixels_offset, ReleaseRegionPicture);
++        const CGBitmapInfo info = pic->format.i_chroma == VLC_CODEC_RGBA
++            ? kCGBitmapByteOrderDefault | kCGImageAlphaLast
++            : kCGBitmapByteOrderDefault | kCGImageAlphaFirst;
+         CGImageRef image = CGImageCreate(
+-            r->p_picture->format.i_visible_width, r->p_picture->format.i_visible_height,
+-            8, 32, r->p_picture->p->i_pitch,
+-            space, kCGBitmapByteOrderDefault | kCGImageAlphaFirst,
++            pic->format.i_visible_width, pic->format.i_visible_height,
++            8, 32, pic->p->i_pitch,
++            space, info,
+             provider, NULL, true, kCGRenderingIntentDefault
+             );
+         VLCSampleBufferSubpictureRegion *region;
+@@ -1224,7 +1235,6 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
+         region.backingFrame = RegionBackingFrame(vd->cfg->display.height, r);
+         [regions addObject:region];
+         CGDataProviderRelease(provider);
+-        CFRelease(data);
+     }
+     CGColorSpaceRelease(space);
+ 
+@@ -1447,7 +1457,10 @@ static int Open (vout_display_t *vd,
+ 
+         vd->ops = &ops;
+ 
++        /* RGBA first: it is what libass and freetype produce, and anything
++         * else makes the spu core convert (and cache) every region. */
+         static const vlc_fourcc_t subfmts[] = {
++            VLC_CODEC_RGBA,
+             VLC_CODEC_ARGB,
+             0
+         };
