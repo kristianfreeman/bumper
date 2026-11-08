@@ -111,43 +111,36 @@ struct AudiobookDetailView: View {
     let bookId: String
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
+    @Environment(\.pageWidth) private var width
     @State private var book: Audiobook?
     @FocusState private var playFocused: Bool
+
+    /// The cover beside the details (TV, Mac, iPad); above them on a phone.
+    private var wide: Bool { width > 900 }
 
     var body: some View {
         ZStack {
             theme.backgroundGradient.ignoresSafeArea()
             if let book {
-                HStack(alignment: .top, spacing: 80) {
-                    Artwork(item: book.card, kind: .poster, width: 520)
-                        .frame(width: 520, height: 520)
-                        .clipShape(.rect(cornerRadius: 24))
-                        .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
-                    VStack(alignment: .leading, spacing: 22) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(book.title).font(.title.bold()).foregroundStyle(theme.primaryText).lineLimit(2)
-                            if let author = book.author { Text(author).font(.title3).foregroundStyle(theme.secondaryText) }
-                            Text(facts(book)).font(.detailText).foregroundStyle(theme.secondaryText)
-                        }
-                        HStack(spacing: 24) {
-                            Button { app.listen(book) } label: {
-                                Label(primaryTitle(book), systemImage: "play.fill").padding(.horizontal, 20)
-                            }
-                            .focused($playFocused)
-                            .accessibilityIdentifier("audiobook.play")
-                            if book.resumePosition != nil {
-                                Button { app.listen(book, from: 0) } label: { Label("Start Over", systemImage: "gobackward") }
-                            }
-                        }
-                        if let overview = book.overview {
-                            Text(overview).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(3).frame(maxWidth: 1000, alignment: .leading)
-                        }
-                        if !book.chapters.isEmpty { ChapterList(book: book, current: nil) { app.listen(book, from: $0.start) } }
+                if wide {
+                    let cover = min(520, width * 0.36)
+                    HStack(alignment: .top, spacing: Platform.isTV ? 80 : 48) {
+                        coverArt(book, size: cover)
+                        details(book, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Layout.horizontalMargin)
+                    .padding(.top, Platform.isTV ? 60 : 30)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 22) {
+                            coverArt(book, size: min(width * 0.72, 340))
+                            details(book, alignment: .center)
+                        }
+                        .padding(.horizontal, Layout.horizontalMargin)
+                        .padding(.vertical, 20)
+                    }
                 }
-                .padding(.horizontal, Layout.horizontalMargin)
-                .padding(.top, 60)
             } else {
                 ProgressView()
             }
@@ -157,6 +150,40 @@ struct AudiobookDetailView: View {
             playFocused = true
         }
         .hidesNavigationBar()
+    }
+
+    private func coverArt(_ book: Audiobook, size: CGFloat) -> some View {
+        Artwork(item: book.card, kind: .poster, width: size)
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: Platform.isTV ? 24 : 12))
+            .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
+    }
+
+    private func details(_ book: Audiobook, alignment: HorizontalAlignment) -> some View {
+        let text: TextAlignment = alignment == .center ? .center : .leading
+        return VStack(alignment: alignment, spacing: Platform.isTV ? 22 : 16) {
+            VStack(alignment: alignment, spacing: 8) {
+                Text(book.title).font(.title.bold()).foregroundStyle(theme.primaryText).lineLimit(3).multilineTextAlignment(text)
+                if let author = book.author { Text(author).font(.title3).foregroundStyle(theme.secondaryText) }
+                Text(facts(book)).font(.detailText).foregroundStyle(theme.secondaryText).multilineTextAlignment(text)
+            }
+            HStack(spacing: Platform.isTV ? 24 : 12) {
+                Pill(primaryTitle(book), systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { app.listen(book) }
+                    .focused($playFocused)
+                    .accessibilityIdentifier("audiobook.play")
+                if book.resumePosition != nil {
+                    Pill("Start Over", systemImage: "gobackward", alwaysShowsTitle: true) { app.listen(book, from: 0) }
+                        .accessibilityIdentifier("audiobook.startOver")
+                }
+            }
+            if let overview = book.overview {
+                Text(overview).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(wide ? 3 : 6)
+                    .multilineTextAlignment(text).frame(maxWidth: 1000, alignment: alignment == .center ? .center : .leading)
+            }
+            if !book.chapters.isEmpty {
+                ChapterList(book: book, current: nil, scrolls: wide) { app.listen(book, from: $0.start) }
+            }
+        }
     }
 
     private func primaryTitle(_ book: Audiobook) -> String {
@@ -188,12 +215,25 @@ func clock(_ seconds: Double) -> String {
 struct ChapterList: View {
     let book: Audiobook
     let current: Int?
+    /// In a box of its own (beside the cover); on a phone the page scrolls instead.
+    var scrolls = true
     let select: (Audiobook.Chapter) -> Void
     @Environment(\.theme) private var theme
     @FocusState private var focused: Int?
 
     var body: some View {
-        ScrollView {
+        if scrolls {
+            ScrollView { rows }
+                .tvScrollClipDisabled()
+                .frame(maxHeight: 420, alignment: .top)
+                .defaultFocus($focused, current ?? 0)
+                .task { if let current { focused = current } }     // opened over the player: start on the chapter playing
+        } else {
+            rows
+        }
+    }
+
+    private var rows: some View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(book.chapters.enumerated()), id: \.offset) { i, chapter in
                     Button { select(chapter) } label: {
@@ -205,11 +245,6 @@ struct ChapterList: View {
                 }
             }
             .padding(.vertical, 10)
-        }
-        .tvScrollClipDisabled()
-        .frame(maxHeight: 420, alignment: .top)
-        .defaultFocus($focused, current ?? 0)
-        .task { if let current { focused = current } }     // opened over the player: start on the chapter playing
     }
 }
 
@@ -222,20 +257,20 @@ private struct ChapterRow: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: Platform.isTV ? 20 : 10) {
             Group {
                 if current { Image(systemName: "speaker.wave.2.fill") } else { Text("\(index + 1)").monospacedDigit() }
             }
-            .frame(width: 36)
+            .frame(width: Platform.isTV ? 36 : 24)
             .foregroundStyle(focused ? .black : current ? theme.accent : .secondary)
             Text(title).lineLimit(1).fontWeight(current ? .semibold : .regular)
             Spacer()
             Text(clock(range.lowerBound)).monospacedDigit().opacity(0.6)
-            Text(hoursMinutes(range.upperBound - range.lowerBound)).opacity(0.6).frame(width: 130, alignment: .trailing)
+            Text(hoursMinutes(range.upperBound - range.lowerBound)).opacity(0.6).frame(width: Platform.isTV ? 130 : 76, alignment: .trailing)
         }
         .font(.detailText)
         .foregroundStyle(focused ? .black : .primary)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, Platform.isTV ? 20 : 12)
         .padding(.vertical, 14)
         .background(focused ? Color.white : Color.white.opacity(0.06), in: .rect(cornerRadius: 16))
         .scaleEffect(focused ? 1.02 : 1)
