@@ -48,6 +48,10 @@ final class MusicPlayer {
     /// What's in the player, in order, and which queue entry each item is.
     @ObservationIgnored private var loaded: [(item: AVPlayerItem, entry: Int)] = []
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    /// Songs that failed in a row. A few means the server won't play any of
+    /// them (signed out, offline), so the player stops rather than cycling.
+    @ObservationIgnored private var failuresInARow = 0
+    @ObservationIgnored private var probedFailure = false
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []
     @ObservationIgnored private var artwork: (albumId: String, art: MPMediaItemArtwork)?
@@ -204,7 +208,10 @@ final class MusicPlayer {
     }
 
     private func load(_ entry: MusicQueue<BaseItem>.Entry) {
-        let asset = AVURLAsset(url: client.universalAudioURL(itemId: entry.track.id))
+        // The token in a header as well as the URL: some servers refuse
+        // `api_key` alone for streams (as for downloads).
+        let asset = AVURLAsset(url: client.universalAudioURL(itemId: entry.track.id),
+                               options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": client.authorizationHeader]])
         let item = AVPlayerItem(asset: asset)
         guard player.canInsert(item, after: loaded.last?.item) else { return }
         player.insert(item, after: loaded.last?.item)
@@ -251,7 +258,19 @@ final class MusicPlayer {
     }
 
     private func failed(_ item: AVPlayerItem, name: String, message: String) {
-        TraceFile.write("music", "\(name) failed: \(message)")
+        guard loaded.contains(where: { $0.item === item }) else { return }
+        let status = item.errorLog()?.events.last.map { " (HTTP \($0.errorStatusCode))" } ?? ""
+        TraceFile.write("music", "\(name) failed: \(message)\(status)")
+        if !probedFailure { probedFailure = true; probe(item) }
+        failuresInARow += 1
+        if failuresInARow >= Self.failureLimit {
+            TraceFile.write("music", "\(failuresInARow) songs failed in a row; stopped")
+            error = "These songs couldn't be played"
+            player.removeAllItems()
+            loaded = []
+            isPlaying = false
+            return
+        }
         guard item === loaded.first?.item else {
             // A song loaded ahead: drop it now, so it can't stop the music when it's reached.
             if let i = loaded.firstIndex(where: { $0.item === item }) {
@@ -264,6 +283,32 @@ final class MusicPlayer {
         }
         error = "\(name) couldn't be played"
         if queue.skipForward() { rebuild(playing: true) } else { isPlaying = false }
+    }
+
+    static let failureLimit = 3
+
+    /// What the server answers for a song that failed (status, and where a
+    /// redirect points), for the trace: AVFoundation only says "failed".
+    private func probe(_ item: AVPlayerItem) {
+        guard let url = (item.asset as? AVURLAsset)?.url else { return }
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        request.setValue(client.authorizationHeader, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        Task.detached {
+            let delegate = NoRedirects()
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            guard let (_, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else {
+                TraceFile.write("music", "probe: no response"); return
+            }
+            var line = "probe: HTTP \(http.statusCode), \(http.value(forHTTPHeaderField: "Content-Type") ?? "no type")"
+            if let location = http.value(forHTTPHeaderField: "Location") {
+                line += ", redirects to \(location.split(separator: "?").first ?? "")"
+                line += location.contains("api_key") || location.contains("ApiKey") ? " (with the token)" : " (without the token)"
+            }
+            TraceFile.write("music", line)
+        }
     }
 
     private func observe() {
@@ -286,6 +331,7 @@ final class MusicPlayer {
     private func tick(_ seconds: Double) {
         guard seconds.isFinite else { return }
         position = seconds
+        if seconds > 0.5, player.rate != 0 { failuresInARow = 0; error = nil }
         if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0, abs(d - duration) > 0.5 {
             duration = d
             updateNowPlaying()
@@ -446,5 +492,13 @@ extension BaseItem {
     var artistLine: String? {
         if let artists, !artists.isEmpty { return artists.joined(separator: ", ") }
         return albumArtist
+    }
+}
+
+/// Reports a redirect instead of following it.
+private final nonisolated class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

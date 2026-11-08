@@ -53,6 +53,8 @@ final class Screen {
     /// taller than wide (a portrait window: the picture over the controls).
     static let wide = CGSize(width: 1280, height: 720)
     static let tall = CGSize(width: 720, height: 1280)
+    /// An iPhone Pro Max held upright.
+    static let phone = CGSize(width: 440, height: 956)
 
     /// The app as `-mock <arguments>` launches it, showing `content`.
     convenience init<Content: View>(_ arguments: [String] = [], size: CGSize = Screen.page, @ViewBuilder content: (AppModel) -> Content) {
@@ -262,6 +264,11 @@ final class Screen {
         let typeset = #"{"file":"typeset.mkv","name":"Typeset Clip","container":"mkv","duration":120,"video":{"codec":"h264","width":1920,"height":1080,"fps":24,"range":"SDR","bitDepth":8},"audio":[{"codec":"aac","channels":2,"title":"Stereo"}],"subtitles":[{"codec":"ass","title":"Signs & Songs","language":"eng"}]}"#
         try? Data("[\(clip),\(typeset)]".utf8).write(to: dir.appending(path: "manifest.json"))
         writeMusic(to: dir.appending(path: "music", directoryHint: .isDirectory))
+        // An audiobook with chapters (its pages only: nothing here streams it).
+        let books = dir.appending(path: "books", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        let book = #"[{"id":"book-0","title":"The Old Pier","author":"A. N. Author","narrator":"Samantha","parts":[{"file":"the-old-pier.mp3","duration":3600}],"chapters":[{"name":"The Call","start":0},{"name":"The Note","start":1200},{"name":"The Boat","start":2400}]}]"#
+        try? Data(book.utf8).write(to: books.appending(path: "manifest.json"))
         return dir
     }()
 
@@ -345,6 +352,11 @@ struct Element: CustomStringConvertible {
 
     var children: [Any] {
         node.responds(to: NSSelectorFromString("accessibilityChildren")) ? node.value(forKey: "accessibilityChildren") as? [Any] ?? [] : []
+    }
+
+    /// Where it is, in the window's screen coordinates (the window sits at the origin).
+    var frame: CGRect {
+        node.responds(to: NSSelectorFromString("accessibilityFrame")) ? (node.value(forKey: "accessibilityFrame") as? NSRect ?? .zero) : .zero
     }
 
     /// What it says: its label, else its value (a Text's words are its value).
