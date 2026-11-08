@@ -100,6 +100,14 @@ struct RootView: View {
                                 .environment(\.jellyfin, app.session?.client)
                         }
                     }
+                    .fullScreen(isPresented: $app.showsMusic) {
+                        if let player = app.music {
+                            MusicNowPlayingView(player: player)
+                                .environment(app)
+                                .environment(\.theme, theme)
+                                .environment(\.jellyfin, app.session?.client)
+                        }
+                    }
             } else if let who = app.cloudSignIn {
                 // Signed in on another of your devices: this one follows.
                 VStack(spacing: 18) {
@@ -141,6 +149,9 @@ nonisolated enum Route: Hashable, Sendable {
     case settings(String)          // deep links / screenshots: "root", "subtitles", …
     case profile
     case audiobook(String)
+    case album(BaseItem)
+    case artist(BaseItem)
+    case musicGrid(MusicGrid)
     case queue
     case downloads
     case downloadedShow(String)
@@ -322,7 +333,11 @@ struct MainTabView: View {
         }
         .profileToolbar(app)
         // The player takes the window: the places bar would sit over the video.
-        .toolbar(app.playback == nil && !app.showsAudiobook ? .visible : .hidden, for: .windowToolbar)
+        .toolbar(app.playback == nil && !app.showsAudiobook && !app.showsMusic ? .visible : .hidden, for: .windowToolbar)
+        // The music playing, under every page (as in Music).
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let player = app.music, app.playback == nil, !app.showsMusic { MiniPlayer(player: player) }
+        }
         .frame(minWidth: 640, idealWidth: 1100, maxWidth: .infinity)
         .onAppear {
             visited.insert(selection)
@@ -401,6 +416,8 @@ struct MainTabView: View {
         .tabViewStyle(.sidebarAdaptable)
         #if os(tvOS)
         .modifier(SidebarHeader(name: session.account.userName, avatar: profileIcon))
+        #elseif os(iOS)
+        .modifier(MusicAccessory())
         #endif
         .onChange(of: selection) { _, tab in recordOpen(tab) }
         .onChange(of: app.pendingTab) { _, tab in
@@ -555,7 +572,9 @@ struct PlacePage: View, Equatable {
         case "settings": SettingsView()
         default:
             ForEach(Array(plan.entries.enumerated()), id: \.offset) { _, entry in
-                if case .library(let view) = entry, view.id == id { LibraryView(library: view) }
+                if case .library(let view) = entry, view.id == id {
+                    if view.collectionType == "music" { MusicLibraryView(library: view) } else { LibraryView(library: view) }
+                }
                 else if case .audiobooks(let libraries) = entry, id == "audiobooks" { AudiobookLibraryView(libraries: libraries) }
                 else if case .more(let libraries) = entry, id == "more" { MoreLibrariesView(libraries: libraries) }
             }
@@ -628,11 +647,15 @@ struct RoutedStack<Root: View>: View {
         case .library(let library):
             if library.collectionType == "books" { AudiobookLibraryView(libraries: [library]) }
             else if library.collectionType == "playlists" { PlaylistsPage(library: library) }
+            else if library.collectionType == "music" { MusicLibraryView(library: library) }
             else { LibraryView(library: library) }
         case .grid(let spec): CollectionPage(spec: spec)
         case .arrivals(let spec): ArrivalsPage(spec: spec)
         case .profile: ProfileView()
         case .audiobook(let id): AudiobookDetailView(bookId: id)
+        case .album(let album): AlbumPage(album: album)
+        case .artist(let artist): ArtistPage(artist: artist)
+        case .musicGrid(let grid): MusicGridPage(grid: grid)
         case .queue: QueuePage()
         case .downloads: DownloadsView()
         case .downloadedShow(let id): DownloadedShowView(seriesId: id)
@@ -649,6 +672,25 @@ struct RoutedStack<Root: View>: View {
         }
     }
 }
+
+#if os(iOS)
+/// The song playing, above the tab bar (as in Music), on iPhone and iPad.
+private struct MusicAccessory: ViewModifier {
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: app.music != nil && app.playback == nil) {
+                if let player = app.music { MiniPlayer(player: player) }
+            }
+        } else {
+            content.safeAreaInset(edge: .bottom) {
+                if let player = app.music, app.playback == nil { MiniPlayer(player: player).background(.bar) }
+            }
+        }
+    }
+}
+#endif
 
 #if os(tvOS)
 /// You at the top of the TV's sidebar: your picture and name, in sidebar-title

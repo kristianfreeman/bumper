@@ -126,6 +126,10 @@ nonisolated public struct ArtworkSource: Sendable, Hashable {
             if item.kind == .episode, let seriesId = item.seriesId, let tag = item.seriesPrimaryImageTag {
                 return ArtworkSource(itemId: seriesId, type: .primary, tag: tag, blurHash: item.blurHash(for: .primary, tag: tag))
             }
+            // A song without its own cover: its album's.
+            if item.kind == .audio, item.imageTags?[ImageType.primary.rawValue] == nil, let albumId = item.albumId, let tag = item.albumPrimaryImageTag {
+                return ArtworkSource(itemId: albumId, type: .primary, tag: tag, blurHash: item.blurHash(for: .primary, tag: tag))
+            }
             return own(.primary)
         case .landscape:
             if item.kind == .episode { return own(.primary) ?? parentThumb ?? parentBackdrop }

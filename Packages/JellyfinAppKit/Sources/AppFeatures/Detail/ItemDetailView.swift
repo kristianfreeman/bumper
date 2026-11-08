@@ -220,7 +220,7 @@ struct ItemDetailView: View {
             guard let client = app.session?.client else { return }
             await model.load(client: client)
             // After load: the real item kind is known (a deep-linked stub isn't).
-            if app.settings.playThemeMusic, model.item.kind != .movie || app.settings.themeMusicForMovies {
+            if app.settings.playThemeMusic, app.music == nil, app.audiobook == nil, model.item.kind != .movie || app.settings.themeMusicForMovies {
                 Task { await ThemeMusic.shared.play(for: model.item, client: client, online: app.settings.onlineThemeFallback) }
             }
             if first, model.item.kind == .series { playFocused = true }   // button appears only after Next Up loads

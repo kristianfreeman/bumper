@@ -283,6 +283,10 @@ final class AppModel {
     /// its Now Playing screen is up.
     var audiobook: AudiobookPlayer?
     var showsAudiobook = false
+    /// The music playing (it keeps playing while you browse) and whether
+    /// its Now Playing screen is up.
+    var music: MusicPlayer?
+    var showsMusic = false
     /// Books by id, filled as libraries load (a card navigates by id).
     @ObservationIgnored var audiobooks: [String: Audiobook] = [:]
     /// Box-set libraries, shown as a Collections row on Movies (no tab).
@@ -623,6 +627,12 @@ final class AppModel {
             lib.collectionType = "books"
             return [.library(lib)]
         case "audiobook": return [.audiobook(parts[1])]
+        case "music":
+            var lib = BaseItem(id: parts[1], name: "Music", kind: .collectionFolder)
+            lib.collectionType = "music"
+            return [.library(lib)]
+        case "album": return [.album(BaseItem(id: parts[1], name: nil, kind: .musicAlbum))]
+        case "artist": return [.artist(BaseItem(id: parts[1], name: nil, kind: .musicArtist))]
         case "queue": return [.queue]
         case "settings": return [.settings(parts[1])]
         case "profile": return [.profile]
@@ -849,6 +859,7 @@ final class AppModel {
                 start = pick
             }
             if audiobook != nil { stopAudiobook() }
+            if music != nil { stopMusic() }
             playback = PlaybackRequest(item: start, resume: false, background: true)
         }
     }
@@ -862,10 +873,41 @@ final class AppModel {
             return
         }
         audiobook?.stop()
+        if music != nil { stopMusic() }
         let player = AudiobookPlayer(book: book, client: client, settings: settings, sleepTimer: sleepTimer)
         audiobook = player
         player.start(at: start ?? book.resumePosition ?? 0)
         showsAudiobook = true
+    }
+
+    /// Play songs (an album, an artist's, a playlist's) from `start`.
+    /// `shuffled` with no `start`: from a random one. Music stays on this
+    /// device, as books do, when connected to a TV.
+    func playMusic(_ songs: [BaseItem], start: Int? = nil, shuffled: Bool = false, from source: String?, show: Bool = true) {
+        guard let client = session?.client, !songs.isEmpty else { return }
+        if let lib = libraries.first(where: { $0.collectionType == "music" }) { libraryUsage.record(lib.id, weight: LibraryUsage.playWeight) }
+        if audiobook != nil { stopAudiobook() }
+        music?.stop()
+        let player = MusicPlayer(queue: MusicQueue(songs, start: start, shuffled: shuffled), source: source, client: client, sleepTimer: sleepTimer)
+        music = player
+        player.start()
+        if show { showsMusic = true }
+    }
+
+    /// Songs to play after the current one (or now, when nothing's playing).
+    func playNext(_ songs: [BaseItem], from source: String?) {
+        if let music { music.playNext(songs) } else { playMusic(songs, from: source, show: false) }
+    }
+
+    /// Songs to play after everything queued (or now, when nothing's playing).
+    func addToQueue(_ songs: [BaseItem], from source: String?) {
+        if let music { music.add(songs) } else { playMusic(songs, from: source, show: false) }
+    }
+
+    func stopMusic() {
+        music?.stop()
+        music = nil
+        showsMusic = false
     }
 
     func stopAudiobook() {
@@ -914,6 +956,7 @@ final class AppModel {
             return
         }
         if audiobook != nil { stopAudiobook() }             // one thing plays at a time
+        if music != nil { stopMusic() }
         libraryUsage.recordPlay(item, libraries: libraries)
         playback = PlaybackRequest(item: item, resume: resume, mediaSourceId: mediaSourceId, audioIndex: audioIndex, subtitleIndex: subtitleIndex,
                                    sequence: sequence)
