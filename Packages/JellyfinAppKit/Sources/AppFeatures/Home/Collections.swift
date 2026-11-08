@@ -157,11 +157,12 @@ struct CollectionSection: View, Equatable {
 
     /// Something behind the row: a query, what's new, playlists, a collection.
     private var hasMore: Bool {
-        section.seeAll != nil || section.arrivalsSpec != nil || section.playlistsLibrary != nil || section.collection != nil
+        section.seeAll != nil || section.arrivalsSpec != nil || section.playlistsLibrary != nil || section.collection != nil || section.musicGrid != nil
     }
 
     private func viewAll() {
         if let set = section.collection { navigate(.item(set)) }
+        else if let grid = section.musicGrid { navigate(.musicGrid(grid)) }
         else if let spec = section.arrivalsSpec { navigate(.arrivals(spec)) }
         else if let lib = section.playlistsLibrary { navigate(.library(lib)) }
         else { navigate(.grid(section.seeAllSpec)) }
@@ -227,7 +228,15 @@ struct CollectionSection: View, Equatable {
                     .contextMenu { ItemContextMenu(item: item) }
             }
         case .square:
-            SquareCard(item, subtitle: item.albumArtist, progress: item.progress, width: width) { navigate(.audiobook(item.id)) }
+            switch item.kind {
+            case .musicAlbum, .musicArtist, .audio:
+                SquareCard(item, subtitle: item.kind == .musicArtist ? nil : item.albumArtist ?? item.artistLine, progress: nil, width: width) {
+                    app.openMusic(item, navigate: navigate)
+                }
+                .contextMenu { MusicContextMenu(item: item) }
+            default:
+                SquareCard(item, subtitle: item.albumArtist, progress: item.progress, width: width) { navigate(.audiobook(item.id)) }
+            }
         }
     }
 }

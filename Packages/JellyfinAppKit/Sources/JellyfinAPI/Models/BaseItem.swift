@@ -123,6 +123,11 @@ public struct BaseItem: Codable, Sendable, Identifiable, Hashable {
     public var album: String?
     public var albumArtist: String?
     public var artists: [String]?
+    // Music: a song's album (for its cover) and its artists by id.
+    public var albumId: String?
+    public var albumPrimaryImageTag: String?
+    public var albumArtists: [NameIdPair]?
+    public var artistItems: [NameIdPair]?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", originalTitle = "OriginalTitle", serverId = "ServerId", kind = "Type"
@@ -146,6 +151,7 @@ public struct BaseItem: Codable, Sendable, Identifiable, Hashable {
         case remoteTrailers = "RemoteTrailers", providerIds = "ProviderIds"
         case productionLocations = "ProductionLocations", extraType = "ExtraType"
         case album = "Album", albumArtist = "AlbumArtist", artists = "Artists"
+        case albumId = "AlbumId", albumPrimaryImageTag = "AlbumPrimaryImageTag", albumArtists = "AlbumArtists", artistItems = "ArtistItems"
     }
 
     public init(id: String, name: String?, kind: ItemKind) {
@@ -264,6 +270,7 @@ public struct NameIdPair: Codable, Sendable, Hashable {
     public var id: String?
     public var name: String?
     enum CodingKeys: String, CodingKey { case id = "Id", name = "Name" }
+    public init(id: String?, name: String?) { self.id = id; self.name = name }
 }
 
 public struct MediaURL: Codable, Sendable, Hashable {

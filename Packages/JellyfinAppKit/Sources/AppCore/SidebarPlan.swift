@@ -10,7 +10,7 @@ public import JellyfinAPI
 /// - *Collections* (box sets) become a row on the Movies page, and
 ///   *Playlists* a row on Home;
 /// - past the tab limit, the rest go behind a "More" tab;
-/// - kinds the app can't play yet (music, live TV) aren't shown;
+/// - kinds the app can't play yet (live TV, photos) aren't shown;
 /// - and any library the person hid stays out.
 public struct SidebarPlan: Sendable, Equatable {
     public enum Entry: Sendable, Equatable {
@@ -55,12 +55,11 @@ public struct SidebarPlan: Sendable, Equatable {
     /// Every library on the server, in its order, and where it went.
     public var libraries: [Library] = []
 
-    public static let supported: Set<String> = ["movies", "tvshows", "boxsets", "homevideos", "musicvideos", "books", "playlists"]
+    public static let supported: Set<String> = ["movies", "tvshows", "boxsets", "homevideos", "musicvideos", "music", "books", "playlists"]
 
     /// "Playlists aren't supported yet" — what a kind the app can't play is.
     static func unsupported(_ type: String?) -> String {
         switch type {
-        case "music": "Music isn't supported yet"
         case "livetv": "Live TV isn't supported yet"
         case "photos": "Photos aren't supported"
         default: "Not a kind of library \(Brand.displayName) plays"

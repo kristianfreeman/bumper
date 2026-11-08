@@ -92,6 +92,16 @@ final class Screen {
         }
     }
 
+    /// `SNAPSHOT_DIR=<dir>`: the window as it's drawn, to `<dir>/<name>.png`
+    /// (to look at a page's layout without launching the app). Otherwise nothing.
+    func snapshot(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"], let view = window.contentView else { return }
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: dir).appending(path: name + ".png"))
+    }
+
     /// Links the app asked to open (a trailer online): held here, never
     /// opened. One a test didn't expect fails it.
     private(set) var links: [URL] = []
@@ -99,8 +109,10 @@ final class Screen {
 
     /// A page as a deep link (`-route item:<id>`, `person:<id>`, …) opens
     /// it; what it plays comes up over it.
-    convenience init(route: String, size: CGSize = Screen.page) {
-        self.init(["-route", route], size: size) { app in
+    /// `http`: on the mock served over real HTTP (`-mockHTTP`), for what
+    /// AVFoundation plays itself (music) — it can't read the in-process mock.
+    convenience init(route: String, http: Bool = false, size: CGSize = Screen.page) {
+        self.init(["-route", route] + (http ? ["-mockHTTP"] : []), size: size) { app in
             PlayerStage(app: app) { RoutedStack(initial: app.launchRoute) { Color.clear } }
         }
     }
@@ -249,8 +261,40 @@ final class Screen {
         let clip = #"{"file":"clip.mp4","name":"Seek Clip","container":"mp4","duration":120,"video":{"codec":"h264","width":1920,"height":1080,"fps":24,"range":"SDR","bitDepth":8},"audio":[{"codec":"aac","channels":2,"title":"Stereo"}],"subtitles":[]}"#
         let typeset = #"{"file":"typeset.mkv","name":"Typeset Clip","container":"mkv","duration":120,"video":{"codec":"h264","width":1920,"height":1080,"fps":24,"range":"SDR","bitDepth":8},"audio":[{"codec":"aac","channels":2,"title":"Stereo"}],"subtitles":[{"codec":"ass","title":"Signs & Songs","language":"eng"}]}"#
         try? Data("[\(clip),\(typeset)]".utf8).write(to: dir.appending(path: "manifest.json"))
+        writeMusic(to: dir.appending(path: "music", directoryHint: .isDirectory))
         return dir
     }()
+
+    /// The mock's music (MockMusic): an album of three short songs cut from
+    /// one rising tone, as WAV (no padding: one runs into the next exactly
+    /// when played gaplessly), and an album by someone else.
+    private static func writeMusic(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let rate = 22_050, lengths = [1.2, 2.0, 3.0, 2.0]
+        var phase = 0.0, t = 0.0
+        for (i, length) in lengths.enumerated() {
+            var samples = Data()
+            for _ in 0..<Int(length * Double(rate)) {
+                phase += 2 * .pi * (220 + 60 * t) / Double(rate)
+                t += 1 / Double(rate)
+                withUnsafeBytes(of: Int16(sin(phase) * 6000).littleEndian) { samples.append(contentsOf: $0) }
+            }
+            var wav = Data("RIFF".utf8)
+            func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { wav.append(contentsOf: $0) } }
+            func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { wav.append(contentsOf: $0) } }
+            u32(36 + samples.count); wav.append(Data("WAVEfmt ".utf8))
+            u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+            wav.append(Data("data".utf8)); u32(samples.count); wav.append(samples)
+            try? wav.write(to: dir.appending(path: "song-\(i).wav"))
+        }
+        let manifest = #"""
+        [{"id":"album-0","title":"Continuous","artist":"The Test Pattern","artistId":"artist-0","year":2024,"genre":"Ambient",
+          "songs":[{"file":"song-0.wav","title":"Rising","duration":1.2},{"file":"song-1.wav","title":"Still Rising","duration":2.0},{"file":"song-2.wav","title":"Summit","duration":3.0}]},
+         {"id":"album-1","title":"Elsewhere","artist":"Sine Language","artistId":"artist-1","year":2023,"genre":"Electronic",
+          "songs":[{"file":"song-3.wav","title":"Away","duration":2.0}]}]
+        """#
+        try? Data(manifest.utf8).write(to: dir.appending(path: "manifest.json"))
+    }
 
     private static var isSetUp = false
 
@@ -342,6 +386,9 @@ private struct PlayerStage<Below: View>: View {
     var body: some View {
         below().fullScreen(item: $app.playback) { request in
             PlayerView(request: request)
+        }
+        .fullScreen(isPresented: $app.showsMusic) {
+            if let player = app.music { MusicNowPlayingView(player: player) }
         }
     }
 }

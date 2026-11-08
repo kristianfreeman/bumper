@@ -88,6 +88,7 @@ extension LibraryWords {
         case "books": [.audioBook]
         case "homevideos": [.video]
         case "musicvideos": [.musicVideo]
+        case "music": [.musicAlbum]
         case "playlists": [.playlist]
         default: nil
         }
@@ -102,6 +103,7 @@ extension LibraryWords {
         case "books": ("audiobook", "audiobooks")
         case "homevideos", "musicvideos": ("video", "videos")
         case "playlists": ("playlist", "playlists")
+        case "music": ("album", "albums")
         default: ("title", "titles")
         }
         return "\(n.formatted()) \(n == 1 ? one : many)"

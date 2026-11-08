@@ -54,6 +54,9 @@ public struct ItemQuery: Sendable, Hashable, Codable {
     /// roles ("Actor", "Director"…).
     public var personIds: [String]?
     public var personTypes: [String]?
+    /// Music: by these artists (any credit), or these album artists.
+    public var artistIds: [String]?
+    public var albumArtistIds: [String]?
     public var startIndex: Int = 0
     public var limit: Int? = 100
     public var fields: [ItemField] = ItemField.card
@@ -92,6 +95,8 @@ public struct ItemQuery: Sendable, Hashable, Codable {
         if let minCommunityRating { q.append(.init(name: "minCommunityRating", value: String(minCommunityRating))) }
         if let personIds, !personIds.isEmpty { q.append(.init(name: "personIds", value: personIds.joined(separator: ","))) }
         if let personTypes, !personTypes.isEmpty { q.append(.init(name: "personTypes", value: personTypes.joined(separator: ","))) }
+        if let artistIds, !artistIds.isEmpty { q.append(.init(name: "artistIds", value: artistIds.joined(separator: ","))) }
+        if let albumArtistIds, !albumArtistIds.isEmpty { q.append(.init(name: "albumArtistIds", value: albumArtistIds.joined(separator: ","))) }
         return q
     }
 
@@ -240,6 +245,18 @@ extension JellyfinClient {
         try await send(Request(.get, "/Items/\(id)/Similar", query: [
             .init(name: "userId", value: userId),
             .init(name: "limit", value: String(limit)),
+        ] + cardQuery()))
+    }
+
+    /// A music library's album artists, A to Z.
+    public func albumArtists(parentId: String?, limit: Int? = nil, sortBy: [String] = ["SortName"], sortOrder: ItemSortOrder = .ascending) async throws -> ItemsPage {
+        try await send(Request(.get, "/Artists/AlbumArtists", query: [
+            .init(name: "userId", value: userId),
+            .init(name: "parentId", value: parentId),
+            .init(name: "sortBy", value: sortBy.joined(separator: ",")),
+            .init(name: "sortOrder", value: sortOrder.rawValue),
+            .init(name: "limit", value: limit.map(String.init)),
+            .init(name: "enableTotalRecordCount", value: "true"),
         ] + cardQuery()))
     }
 

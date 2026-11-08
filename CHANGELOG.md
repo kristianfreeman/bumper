@@ -7,6 +7,12 @@ TestFlight.
 
 ## Unreleased
 
+- Music: your Jellyfin music libraries get a tab, with albums, artists and
+  genres. Songs play back to back with no gap between them, so live albums
+  and mixes run straight through. Shuffle, Repeat, Play Next, Add to Queue,
+  Up Next and a sleep timer are all there. Music keeps playing while you
+  browse: on iPhone, iPad and Mac it sits above the tabs, and on Apple TV a
+  Now Playing button on the music pages takes you back to it.
 - Apple TV with AirPlay speakers: an episode that got ready ahead of Play
   no longer starts skipping with no sound.
 - A show remembers your subtitles and audio: switch on English SDH, or off,

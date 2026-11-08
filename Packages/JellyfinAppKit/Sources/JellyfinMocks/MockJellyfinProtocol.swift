@@ -80,6 +80,9 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
         if parts.count >= 3, parts[0] == "Audio", let audio = MockMedia.audio(itemId: String(parts[1]), range: request.value(forHTTPHeaderField: "Range")) {
             return audio
         }
+        if parts.count >= 3, parts[0] == "Audio", let song = MockMusic.audio(itemId: String(parts[1]), range: request.value(forHTTPHeaderField: "Range")) {
+            return song
+        }
         let r = respond(to: request)
         return (r.0, r.1, ["Content-Type": r.2])
     }
@@ -124,7 +127,7 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
             return json(MockAuth.quickConnect(authenticated: polls >= 2))
         case (_, "/UserViews"):
             var views = (MockMedia.isConfigured ? [MockMedia.view] : []) + catalog.views + (MockBooks.isConfigured ? [MockBooks.view] : [])
-                + (MockPlaylists.isConfigured ? [MockPlaylists.view] : [])
+                + (MockPlaylists.isConfigured ? [MockPlaylists.view] : []) + (MockMusic.isConfigured ? [MockMusic.view] : [])
             // `-mockLibraries "Books:books,Videos:homevideos"`: extra (empty) libraries, to mirror a real server's sidebar.
             for spec in (UserDefaults.standard.string(forKey: "mockLibraries") ?? "").split(separator: ",") {
                 let parts = spec.split(separator: ":").map(String.init)
@@ -142,6 +145,12 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
             return page(next)
         case (_, "/Items/Latest") where q["parentid"] == MockMedia.viewId:
             return json(MockMedia.items)
+        case (_, "/Items") where MockMusic.isConfigured && MockMusic.items(q) != nil:
+            return page(MockMusic.items(q)!)
+        case (_, "/Artists/AlbumArtists"):
+            return page(MockMusic.isConfigured ? MockMusic.artists : [])
+        case (_, "/Genres") where q["parentid"] == MockMusic.viewId:
+            return page(MockMusic.genres.map { BaseItem(id: "genre-\($0)", name: $0, kind: .folder) })
         case (_, "/Items") where q["parentid"] == MockMedia.viewId:
             return page(MockMedia.items)
         case (_, "/Items") where q["parentid"].flatMap(MockBooks.children(of:)) != nil:
@@ -203,7 +212,7 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
             let id = parts[1]
             if parts.count >= 4, parts[2] == "Images" {
                 let width = Int(q["maxwidth"] ?? "") ?? 400
-                let square = id.hasPrefix("book-") || id == MockBooks.viewId
+                let square = id.hasPrefix("book-") || id == MockBooks.viewId || MockMusic.isMusic(id)
                 // Chapter images by index (`Images/Chapter/2`): each its own.
                 let kind = parts.dropFirst(3).joined(separator: "-")
                 return (200, image(for: "\(id)-\(kind)", width: width, aspect: square ? 1 : parts[3] == "Primary" && !id.contains("-e") ? 1.5 : 0.5625), "image/jpeg")
@@ -224,7 +233,7 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
             if parts.count == 3, parts[2] == "PlaybackInfo" {
                 return json(MockMedia.playbackInfo(itemId: id) ?? MockAuth.playbackInfo(itemId: id))
             }
-            if let item = MockMedia.item(id: id) ?? MockBooks.item(id: id) ?? catalog.item(id: id).map(MockExtras.detailed)
+            if let item = MockMedia.item(id: id) ?? MockBooks.item(id: id) ?? MockMusic.item(id: id) ?? catalog.item(id: id).map(MockExtras.detailed)
                 ?? MockPeople.person(id: id) ?? MockExtras.item(id: id)
                 ?? MockPlaylists.playlists(catalog).first(where: { $0.id == id }) { return json(item) }
             return (404, Data(), "text/plain")

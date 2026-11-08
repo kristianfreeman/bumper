@@ -88,6 +88,7 @@ public enum MockMedia {
         let fixtures = (try? Data(contentsOf: manifest)).flatMap { try? JSONDecoder().decode([MockMediaFixture].self, from: $0) } ?? []
         state.withLock { $0 = (directory, fixtures) }
         MockBooks.configure(directory: directory.appending(path: "books"))
+        MockMusic.configure(directory: directory.appending(path: "music"))
     }
 
     /// Back to "no real media" (tests).
@@ -278,6 +279,9 @@ public enum MockMedia {
         case "mov": "video/quicktime"
         case "ts": "video/mp2t"
         case "m4a": "audio/mp4"
+        case "flac": "audio/flac"
+        case "mp3": "audio/mpeg"
+        case "wav": "audio/wav"
         default: "video/x-matroska"
         }
         return (range == nil ? 200 : 206, data, [

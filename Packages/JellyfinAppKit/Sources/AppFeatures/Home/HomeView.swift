@@ -38,6 +38,8 @@ nonisolated struct BrowseSection: Identifiable, Codable, Sendable, Equatable {
     var source: Shelves.Source? = nil
     /// A collection's row: its page is what "View all" opens.
     var collection: BaseItem? = nil
+    /// A music row: the page of albums or artists "View all" opens.
+    var musicGrid: MusicGrid? = nil
 
     /// What "View all" opens: the narrowed query, or (a row with no query
     /// behind it, like Next Up) the whole row it was cut from.
@@ -527,7 +529,24 @@ extension BaseItem {
 extension AppModel {
     /// What Select on a card does, everywhere.
     func select(_ item: BaseItem, navigate: NavigateAction) {
-        if item.playsOnSelect { play(item) } else { navigate(.item(item)) }
+        switch item.kind {
+        case .musicAlbum, .musicArtist, .audio: openMusic(item, navigate: navigate)
+        default: if item.playsOnSelect { play(item) } else { navigate(.item(item)) }
+        }
+    }
+
+    /// An album's page, an artist's, or (a song) its album's.
+    func openMusic(_ item: BaseItem, navigate: NavigateAction) {
+        switch item.kind {
+        case .musicArtist: navigate(.artist(item))
+        case .audio:
+            guard let id = item.albumId else { playMusic([item], from: item.name); return }
+            var album = BaseItem(id: id, name: item.album, kind: .musicAlbum)
+            album.albumArtist = item.albumArtist
+            if let tag = item.albumPrimaryImageTag { album.imageTags = ["Primary": tag] }
+            navigate(.album(album))
+        default: navigate(.album(item))
+        }
     }
 }
 
