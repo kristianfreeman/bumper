@@ -134,13 +134,8 @@ final class HomeModel {
         var sections: [BrowseSection] = []
         // Not played lately, or removed: Settings → Keep in Continue Watching.
         let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
-        if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: {
-            #if os(tvOS)
-            .poster
-            #else
-            .landscape
-            #endif
-        }(), scrolls: true, total: resumeItems.count)) }
+        if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems,
+                                                                       style: BrowseCard.continueWatchingShape == .poster ? .poster : .landscape, scrolls: true, total: resumeItems.count)) }
         let nextItems = (try? await nextUp.items) ?? []
         // The shows' posters, big: what's next is a show, not an episode's name.
         if !nextItems.isEmpty { sections.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, scrolls: true, total: nextItems.count)) }
@@ -265,15 +260,15 @@ struct HomeView: View {
     var body: some View {
         let page = EditorialHome(sections: model.sections, userName: app.session?.account.userName, queue: app.queue.plan.entries.map(\.item))
         // The pick's Play takes launch focus when there's a pick; the first card otherwise.
-        let pickLeads = !Platform.isTV && !page.picks.isEmpty      // the TV: no hero, the first row's open tile is it
+        let pickLeads = !BrowseCard.opensOnFocus && !page.picks.isEmpty      // the TV: no hero, the first row's open tile is it
         ZStack(alignment: .top) {
             TrackedBackdrop(tracker: tracker)
             CollectionList(sections: page.sections + model.shelves.sections, firstCardFocus: pickLeads ? nil : $firstCardFocused, onNear: { id in
                 guard let client = app.session?.client else { return }
                 Task { await model.shelves.near(id, client: client) }
             }, showsQueue: true) {
-                if !Platform.isTV { HomePickSection(picks: page.picks, playFocus: pickLeads ? $firstCardFocused : nil)
-                    .padding(.top, 10) }
+                if !BrowseCard.opensOnFocus { HomePickSection(picks: page.picks, playFocus: pickLeads ? $firstCardFocused : nil)
+                    .padding(.top, Space.s) }
             }
             if model.localNetworkBlocked {
                 ContentUnavailableView {
@@ -281,8 +276,10 @@ struct HomeView: View {
                 } description: {
                     Text("\(Brand.displayName) needs Local Network access to reach \(app.session?.server.name ?? "your server"). Turn it on in \(Platform.isMac ? "System Settings → Privacy & Security → Local Network" : "Settings → Privacy & Security → Local Network"), then try again.")
                 } actions: {
-                    if let url = LocalNetworkAccess.settingsURL { Button("Open Settings") { openURL(url) }.buttonStyle(.borderedProminent) }
-                    Button("Try Again") { Task { if let s = app.session { await model.load(s, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries, continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first) } } }
+                    if let url = LocalNetworkAccess.settingsURL {
+                        Pill("Open Settings", systemImage: "gearshape", prominent: true, alwaysShowsTitle: true) { openURL(url) }
+                    }
+                    Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { if let s = app.session { await model.load(s, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries, continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first) } } }
                 }
             } else if let error = model.error {
                 ContentUnavailableView("Can’t Reach Your Server", systemImage: "wifi.exclamationmark", description: Text(error))
@@ -462,14 +459,14 @@ struct HeroInfo: View {
     @Environment(\.hideSpoilers) private var hideSpoilers
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Space.s) {
             Spacer(minLength: 0)
             if let item {
                 if ArtworkSource.resolve(item, .logo) != nil {
                     HeroLogo(item: item)
                 } else {
                     Text(item.kind == .episode ? item.seriesName ?? "" : item.name ?? "")
-                        .font(.system(size: Layout.pageTitle, weight: .bold))
+                        .font(.pageTitle)
                         .foregroundStyle(theme.primaryText)
                         .lineLimit(2)
                 }
@@ -480,12 +477,12 @@ struct HeroInfo: View {
                         .foregroundStyle(theme.secondaryText)
                         .lineLimit(3)
                         .spoilerBlur(item.spoils(hidingSpoilers: hideSpoilers))
-                        .frame(maxWidth: 1000, alignment: .leading)
+                        .frame(maxWidth: Size.readable, alignment: .leading)
                 }
             }
         }
         .animation(.easeOut(duration: 0.2), value: item?.id)
-        .padding(.bottom, 36)       // breathing room above the first row
+        .padding(.bottom, Space.l)       // breathing room above the first row
     }
 }
 
@@ -496,7 +493,7 @@ struct MetadataLine: View {
     var body: some View {
         let parts = Self.parts(for: item)
         Text(parts.joined(separator: "  ·  "))
-            .font(Layout.device == .phone ? .subheadline : .detailText.weight(.medium))
+            .font(.metadataText)
             .foregroundStyle(theme.secondaryText)
             .lineLimit(1)
     }

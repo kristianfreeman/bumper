@@ -25,7 +25,7 @@ struct CollectionList<Header: View>: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 70) {
+                VStack(alignment: .leading, spacing: Space.betweenRows) {
                     // Beside the TV's profile corner (pinned over the page);
                     // elsewhere below the navigation bar, which holds it.
                     header()
@@ -35,7 +35,7 @@ struct CollectionList<Header: View>: View {
                     // heights that a lazy stack mis-estimated; every row is one
                     // carousel of the same height now, and forty of them built
                     // at once lagged a 2017 Apple TV.)
-                    LazyVStack(alignment: .leading, spacing: 80) {
+                    LazyVStack(alignment: .leading, spacing: Space.betweenRows) {
                         // Launch focus goes to the first card on the page: Queue's when it leads.
                         let queueLeads = showsQueue && !app.queue.isEmpty
                         if queueLeads {
@@ -70,8 +70,8 @@ struct CollectionList<Header: View>: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)          // the page's width, loaded or not
-                .padding(.top, Platform.isTV ? 40 : 8)
-                .padding(.bottom, 120)
+                .padding(.top, Space.pageTop)
+                .padding(.bottom, Space.xxxl)
             }
             .tvScrollClipDisabled()
             .focusScopeWhereFocused(page)
@@ -110,12 +110,15 @@ struct CollectionSection: View, Equatable {
         section.style == .poster ? Layout.columns(available, minWidth: Layout.posterMin, max: 6)
                                  : Layout.columns(available, minWidth: Layout.landscapeMin, max: 4)
     }
-    private var width: CGFloat {
-        // The TV's first row is the page's lead: bigger posters, a bigger open tile.
-        if Platform.isTV, section.id == "resume" { return 340 }
-        if Platform.isTV, section.id == "nextup" { return 373 }
-        return Layout.cardWidth(available, columns: columns)
+    /// The page's first rows lead it (the TV draws them bigger).
+    private var lead: BrowseCard.Lead {
+        switch section.id {
+        case "resume": .posters
+        case "nextup": .wide
+        default: .none
+        }
     }
+    private var width: CGFloat { BrowseCard.width(lead, grid: Layout.cardWidth(available, columns: columns)) }
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.section == b.section && a.section.title == b.section.title && a.section.subtitle == b.section.subtitle
@@ -138,6 +141,7 @@ struct CollectionSection: View, Equatable {
                         // A page of its own behind the row: at its end.
                         if hasMore {
                             ViewAllTile(count: section.total.flatMap { $0 > 0 ? $0 : nil }, width: width, aspect: aspect) { viewAll() }
+                                .accessibilityIdentifier("collection.viewAll")
                         }
                     }
                     .scrollTargetLayout()
@@ -178,56 +182,7 @@ struct CollectionSection: View, Equatable {
 
     @ViewBuilder
     private func card(_ item: BaseItem) -> some View {
-        // The TV's lead rows: Continue Watching as big posters (its open tile
-        // the page's hero), Next Up as wide cards with names.
-        if Platform.isTV, section.id == "resume" || section.id == "nextup" {
-            OpenTile(item, shape: section.id == "resume" ? .poster : .landscape, width: width,
-                     title: item.kind == .episode ? item.seriesName ?? item.name : nil,
-                     detail: section.id == "nextup" ? [item.episodeLabel, item.runtime.map(MetadataLine.runtimeString)].compactMap { $0 }.joined(separator: " · ") : nil) {
-                app.select(item, navigate: navigate)
-            }
-            .contextMenu { ItemContextMenu(item: item) }
-        } else {
-            styledCard(item)
-        }
-    }
-
-    @ViewBuilder
-    private func styledCard(_ item: BaseItem) -> some View {
-        switch section.style {
-        case .landscape:
-            if let arrival = section.arrivals?.first(where: { $0.id == item.id }) {
-                ArrivalCard(arrival: arrival, width: width)
-            } else if item.kind == .playlist {
-                PlaylistCard(playlist: item, width: width)
-            } else if Platform.isTV {
-                // The TV: the focused card opens to its wide art, words on it.
-                OpenTile(item, shape: .landscape, width: width) { app.select(item, navigate: navigate) }
-                    .contextMenu { ItemContextMenu(item: item) }
-            } else {
-                LandscapeCard(item, width: width) { app.select(item, navigate: navigate) }
-                    .contextMenu { ItemContextMenu(item: item) }
-            }
-        case .poster:
-            if Platform.isTV {
-                OpenTile(item, shape: .poster, width: width,
-                         title: section.id == "nextup" ? item.seriesName ?? item.name : nil,
-                         detail: section.id == "nextup" ? [item.episodeLabel, item.runtime.map(MetadataLine.runtimeString)].compactMap { $0 }.joined(separator: " · ") : nil) {
-                    app.select(item, navigate: navigate)
-                }
-                .contextMenu { ItemContextMenu(item: item) }
-            } else if section.id == "nextup" {
-                // The show, and where you are in it: "S2 · E4 · 23m".
-                PosterCard(item, width: width, title: item.seriesName ?? item.name,
-                           detail: [item.episodeLabel, item.runtime.map(MetadataLine.runtimeString)].compactMap { $0 }.joined(separator: " · ")) {
-                    app.select(item, navigate: navigate)
-                }
-                .contextMenu { ItemContextMenu(item: item) }
-            } else {
-                PosterCard(item, width: width) { app.select(item, navigate: navigate) }
-                    .contextMenu { ItemContextMenu(item: item) }
-            }
-        case .square:
+        if section.style == .square {
             switch item.kind {
             case .musicAlbum, .musicArtist, .audio:
                 SquareCard(item, subtitle: item.kind == .musicArtist ? nil : item.albumArtist ?? item.artistLine, progress: nil, width: width) {
@@ -237,6 +192,24 @@ struct CollectionSection: View, Equatable {
             default:
                 SquareCard(item, subtitle: item.albumArtist, progress: item.progress, width: width) { navigate(.audiobook(item.id)) }
             }
+        } else if section.style == .landscape, lead == .none, let arrival = section.arrivals?.first(where: { $0.id == item.id }) {
+            // "+3 episodes" on the art, "Season 2 · Monday" under the name.
+            LandscapeCard(arrival.card, width: width, caption: Arrivals.caption(arrival), badge: Arrivals.badge(arrival)) {
+                Arrivals.open(arrival, app: app, navigate: navigate)
+            }
+            .contextMenu { ItemContextMenu(item: arrival.episode ?? arrival.card) }
+        } else if section.style == .landscape, lead == .none, item.kind == .playlist {
+            PlaylistCard(playlist: item, width: width)
+        } else {
+            // Continue Watching names the show; Next Up the show, and where
+            // you are in it: "S2 · E4 · 23m".
+            let nextUp = section.id == "nextup"
+            BrowseCard(item, shape: section.style == .poster ? .poster : .landscape, lead: lead, width: width,
+                       title: nextUp || (lead == .posters && item.kind == .episode) ? item.seriesName ?? item.name : nil,
+                       detail: nextUp ? [item.episodeLabel, item.runtime.map(MetadataLine.runtimeString)].compactMap { $0 }.joined(separator: " · ") : nil) {
+                app.select(item, navigate: navigate)
+            }
+            .contextMenu { ItemContextMenu(item: item) }
         }
     }
 }
@@ -252,68 +225,6 @@ extension View {
             .rowInMargins()
             .scrollIndicators(.hidden)
             .padding(.horizontal, -Layout.horizontalMargin)        // the row keeps its own margins
-    }
-}
-
-/// A card's shape while its collection loads (same size as the real thing).
-struct SkeletonCard: View {
-    let width: CGFloat
-    let aspect: CGFloat
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            RoundedRectangle(cornerRadius: 22).fill(theme.surface.opacity(0.5)).frame(width: width, height: width * aspect)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(" ").font(.labelText)
-                Text(" ").font(.fineText)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// The last tile of a collection: "View all · 124".
-struct ViewAllTile: View {
-    let count: Int?
-    let width: CGFloat
-    let aspect: CGFloat
-    let action: () -> Void
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        Button(action: action) { Face(count: count, width: width, aspect: aspect) }
-            .buttonStyle(PillButtonStyle())
-            .accessibilityLabel("View all")
-            .accessibilityIdentifier("collection.viewAll")
-    }
-
-    private struct Face: View {
-        let count: Int?
-        let width: CGFloat
-        let aspect: CGFloat
-        @Environment(\.isFocused) private var focused
-        @Environment(\.theme) private var theme
-
-        var body: some View {
-            // Sized to the card: the TV's 80 pt circle overflowed a phone's.
-            let circle = min(80, max(34, width * aspect * 0.42))
-            VStack(spacing: circle * 0.16) {
-                Image(systemName: "square.grid.2x2").font(.system(size: circle * 0.42, weight: .semibold))
-                    .frame(width: circle, height: circle)
-                    .background(focused ? Color.black.opacity(0.08) : theme.primaryText.opacity(0.12), in: .circle)
-                VStack(spacing: 1) {
-                    Text("View all").font((Layout.device == .phone ? Font.caption : .detailText).weight(.semibold))
-                    if let count { Text(count.formatted()).font(Layout.device == .phone ? .caption2 : .labelText).opacity(0.7) }
-                }
-            }
-            .foregroundStyle(focused ? .black : theme.primaryText)
-            .frame(width: width, height: width * aspect)
-            .background(focused ? Color.white : theme.surface, in: .rect(cornerRadius: 22))
-            .scaleEffect(focused ? 1.06 : 1)
-            .shadowWhen(focused, color: .black.opacity(0.35), radius: 20, y: 10)
-            .animation(.spring(duration: 0.3, bounce: 0.2), value: focused)
-        }
     }
 }
 

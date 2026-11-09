@@ -132,9 +132,9 @@ struct RootView: View {
                     }
             } else if let who = app.cloudSignIn {
                 // Signed in on another of your devices: this one follows.
-                VStack(spacing: 18) {
+                VStack(spacing: Space.m) {
                     ProgressView()
-                    Text("Signing in as \(who)…").font(.headline).foregroundStyle(theme.primaryText)
+                    Text("Signing in as \(who)…").font(.rowTitle).foregroundStyle(theme.primaryText)
                     Text("From your other devices.").font(.detailText).foregroundStyle(theme.secondaryText)
                 }
                 .accessibilityIdentifier("onboarding.cloudSignIn")
@@ -145,7 +145,7 @@ struct RootView: View {
         }
         .overlay(alignment: .topTrailing) {
             if app.showsPerformanceHUD {
-                PerfHUD().padding(40).allowsHitTesting(false)
+                PerfHUD().padding(Space.xl).allowsHitTesting(false)
             }
         }
         .onAppear { PerfRecorder.shared.start() }
@@ -360,7 +360,7 @@ struct MainTabView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let player = app.music, app.playback == nil, !app.showsMusic { MiniPlayer(player: player) }
         }
-        .frame(minWidth: 640, idealWidth: 1100, maxWidth: .infinity)
+        .frame(minWidth: Size.windowMinWidth, idealWidth: Size.windowIdealWidth, maxWidth: .infinity)
         .onAppear {
             visited.insert(selection)
             if paths.isEmpty { paths["home"] = app.launchRoute }
@@ -729,20 +729,9 @@ private struct SidebarHeader: ViewModifier {
     func body(content: Content) -> some View {
         if #available(tvOS 27.0, *) {
             content.tabViewSidebarHeader {
-                HStack(spacing: 14) {
-                    if let avatar {
-                        Image(uiImage: avatar).renderingMode(.original).resizable().frame(width: 44, height: 44).clipShape(.circle)
-                    } else {
-                        Image(systemName: "person.crop.circle").font(.title3)
-                    }
-                    Text(name).font(.headline)
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .focusable(false)
-                .accessibilityIdentifier("sidebar.title")
+                SidebarTitle(name, avatar: avatar.map { Image(uiImage: $0) })
+                    .focusable(false)
+                    .accessibilityIdentifier("sidebar.title")
             }
         } else {
             content

@@ -57,18 +57,17 @@ struct PersonPage: View {
     @Environment(\.pageWidth) private var width
     @State private var model = PersonModel()
 
-    private static var phone: Bool { Layout.device == .phone }
     /// Round, like the card that opened it.
-    private static let photo: CGFloat = switch Layout.device { case .tv: 240; case .mac: 150; case .pad: 160; case .phone: 104 }
+    private static var photo: CGFloat { Size.portrait }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
+            VStack(alignment: .leading, spacing: Space.l) {
                 header
                 let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
                 let cardWidth = Layout.cardWidth(width, columns: columns)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
+                          alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
                     ForEach(model.items) { item in
                         LandscapeCard(item, width: cardWidth) { app.select(item, navigate: navigate) }
                             .contextMenu { ItemContextMenu(item: item) }
@@ -83,7 +82,7 @@ struct PersonPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .notesScrollActivity()
@@ -98,12 +97,12 @@ struct PersonPage: View {
     private var name: String { model.details?.name ?? person.name ?? "" }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Self.phone ? 16 : 24) {
-            HStack(alignment: .center, spacing: Self.phone ? 18 : 40) {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .center, spacing: Space.xl) {
                 portrait
-                VStack(alignment: .leading, spacing: Self.phone ? 4 : 10) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     Text(name)
-                        .font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
+                        .font(.pageTitleSmall).foregroundStyle(theme.primaryText)
                         .lineLimit(2).minimumScaleFactor(0.7)
                         .accessibilityIdentifier("person.name")
                     // The card's own role stands in until the counts arrive.
@@ -119,8 +118,8 @@ struct PersonPage: View {
             if let bio = model.details?.overview, !bio.isEmpty {
                 Text(bio)
                     .font(.detailText).foregroundStyle(theme.secondaryText)
-                    .lineLimit(Self.phone ? 6 : 4)
-                    .frame(maxWidth: 1100, alignment: .leading)
+                    .lineLimit(TextLines.biography)
+                    .frame(maxWidth: Size.readable, alignment: .leading)
                     .accessibilityIdentifier("person.bio")
             }
             if let lede = PersonWords.lede(items: model.items) {
