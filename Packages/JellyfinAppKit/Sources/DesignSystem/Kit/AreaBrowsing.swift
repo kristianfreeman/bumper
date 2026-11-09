@@ -26,8 +26,8 @@ extension Size {
     /// A show's page: the episode's overview keeps this height, so focus
     /// moving along the episodes doesn't shift the buttons under it.
     public static let episodeOverview = Layout.pick(tv: 90, mac: 90, pad: 90, phone: 0)
-    /// A person's picture at the top of their page.
-    public static let portrait = Layout.pick(tv: 240, mac: 150, pad: 160, phone: 104)
+    /// A person's or an artist's picture at the top of their page (one size for both).
+    public static let portrait = Layout.pick(tv: 240, mac: 150, pad: 160, phone: 120)
     /// Home's spotlight: its picture runs up under the page's top, to the edge.
     public static let spotlightBleed = Layout.pick(tv: 110, mac: 18, pad: 18, phone: 18)
     /// Home's spotlight: the top of the page, not all of it (the first row

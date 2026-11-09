@@ -5,7 +5,7 @@ import SwiftUI
 /// isn't part of the kit (KitTests checks each public view has one).
 extension KitStory {
     public static var all: [KitStory] {
-        foundations + controls + lists + cards + feedback + media + collections + listeningStories + accountStories
+        foundations + controls + lists + cards + feedback + media + collections + listeningStories + accountStories + browsingStories
     }
 
     // MARK: Foundations

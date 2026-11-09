@@ -18,8 +18,6 @@ extension Size {
     public static let coverStacked = Layout.pick(tv: 340, mac: 340, pad: 340, phone: 340)
     /// The cover on a Now Playing laid out at a fixed size (an audiobook's).
     public static let playingCover = Layout.pick(tv: 600, mac: 420, pad: 420, phone: 280)
-    /// An artist's (or a person's) picture leading their page.
-    public static let portrait = Layout.pick(tv: 260, mac: 140, pad: 140, phone: 140)
     /// A column of times at a row's end (a chapter's length), so the rows line up.
     public static let timeColumn = Layout.pick(tv: 130, mac: 76, pad: 76, phone: 76)
     /// The tallest a list in a box of its own gets (a book's chapters beside its cover).
