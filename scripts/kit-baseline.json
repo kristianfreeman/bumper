@@ -1,0 +1,325 @@
+{
+ "files": {
+  "Packages/JellyfinAppKit/Sources/AppFeatures/AppModel.swift": {
+   "platform": 4
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Audiobooks/AudiobookPlayer.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Audiobooks/AudiobookViews.swift": {
+   "button-style": 3,
+   "color": 11,
+   "component": 2,
+   "font-size": 1,
+   "frame": 7,
+   "opacity": 13,
+   "padding": 14,
+   "platform": 9,
+   "radius": 4,
+   "spacing": 11,
+   "text-style": 6
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Cast.swift": {
+   "button-style": 2,
+   "component": 2,
+   "frame": 5,
+   "opacity": 1,
+   "padding": 7,
+   "platform": 1,
+   "radius": 1,
+   "spacing": 5,
+   "text-style": 7
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Debug/InputTrace.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Debug/PerfHUD.swift": {
+   "frame": 2,
+   "padding": 1,
+   "radius": 1,
+   "spacing": 2,
+   "text-style": 5
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Debug/ResizeBench.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Detail/ItemDetailView.swift": {
+   "button-style": 3,
+   "color": 2,
+   "component": 2,
+   "font-size": 1,
+   "frame": 2,
+   "opacity": 5,
+   "padding": 11,
+   "platform": 11,
+   "spacing": 10,
+   "text-style": 5
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Detail/PersonPage.swift": {
+   "font-size": 1,
+   "frame": 1,
+   "padding": 1,
+   "platform": 1,
+   "spacing": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Downloads/DownloadViews.swift": {
+   "component": 4,
+   "font-size": 2,
+   "frame": 1,
+   "padding": 4,
+   "platform": 1,
+   "radius": 1,
+   "spacing": 10
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Home/Collections.swift": {
+   "button-style": 1,
+   "color": 2,
+   "component": 2,
+   "font-size": 1,
+   "opacity": 4,
+   "padding": 2,
+   "platform": 9,
+   "radius": 2,
+   "spacing": 8
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Home/HomePick.swift": {
+   "font-size": 1,
+   "frame": 1,
+   "padding": 2,
+   "platform": 4
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Home/HomeView.swift": {
+   "button-style": 1,
+   "font-size": 1,
+   "frame": 1,
+   "padding": 2,
+   "platform": 6,
+   "spacing": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Home/NewArrivals.swift": {
+   "component": 1,
+   "font-size": 1,
+   "padding": 1,
+   "spacing": 3
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Home/TopShelfWriter.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Library/LibraryView.swift": {
+   "button-style": 1,
+   "component": 1,
+   "font-size": 3,
+   "frame": 2,
+   "opacity": 1,
+   "padding": 8,
+   "platform": 2,
+   "spacing": 10,
+   "text-style": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Library/Playlists.swift": {
+   "component": 1,
+   "font-size": 2,
+   "padding": 3,
+   "platform": 2,
+   "spacing": 4
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/LocalNetworkAccess.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Music/MusicNowPlaying.swift": {
+   "button-style": 4,
+   "color": 14,
+   "component": 1,
+   "frame": 3,
+   "opacity": 10,
+   "padding": 12,
+   "platform": 23,
+   "radius": 1,
+   "spacing": 4,
+   "text-style": 3
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Music/MusicPlayer.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Music/MusicViews.swift": {
+   "button-style": 6,
+   "color": 3,
+   "component": 2,
+   "font-size": 4,
+   "frame": 3,
+   "opacity": 9,
+   "padding": 14,
+   "platform": 31,
+   "radius": 3,
+   "spacing": 9,
+   "text-style": 6
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Onboarding/OnboardingView.swift": {
+   "button-style": 2,
+   "color": 3,
+   "component": 3,
+   "font-size": 3,
+   "frame": 7,
+   "opacity": 9,
+   "padding": 9,
+   "platform": 6,
+   "radius": 3,
+   "spacing": 14,
+   "text-style": 6
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Platform/HeldMoveGuard.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Platform/TVOnlyStandIns.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/DisplayModeManager.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/EndCardView.swift": {
+   "button-style": 2,
+   "color": 9,
+   "font-size": 1,
+   "frame": 1,
+   "opacity": 7,
+   "padding": 4,
+   "platform": 6,
+   "spacing": 2,
+   "text-style": 3
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/PlayerChrome.swift": {
+   "button-style": 3,
+   "color": 39,
+   "component": 5,
+   "font-size": 19,
+   "frame": 12,
+   "opacity": 41,
+   "padding": 39,
+   "platform": 11,
+   "radius": 6,
+   "spacing": 27,
+   "text-style": 8
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/PlayerSplit.swift": {
+   "color": 1,
+   "component": 1,
+   "padding": 2,
+   "platform": 2,
+   "radius": 1,
+   "spacing": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/PlayerView.swift": {
+   "color": 3,
+   "font-size": 1,
+   "frame": 2,
+   "opacity": 1,
+   "padding": 8,
+   "platform": 12,
+   "radius": 1,
+   "spacing": 4,
+   "text-style": 9
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/RemoteGestures.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/SeekBench.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/SpeakerPicker.swift": {
+   "component": 2
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/TouchControls.swift": {
+   "button-style": 1,
+   "color": 7,
+   "font-size": 1,
+   "frame": 1,
+   "opacity": 4,
+   "padding": 4,
+   "platform": 3,
+   "spacing": 7
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/UpNext.swift": {
+   "component": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Player/WatchPanel.swift": {
+   "button-style": 3,
+   "color": 6,
+   "frame": 3,
+   "opacity": 6,
+   "padding": 7,
+   "platform": 4,
+   "radius": 3,
+   "spacing": 12,
+   "text-style": 13
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Profile/ProfileToolbar.swift": {
+   "platform": 1
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Profile/ProfileView.swift": {
+   "component": 2,
+   "font-size": 2,
+   "frame": 2,
+   "opacity": 5,
+   "padding": 11,
+   "platform": 10,
+   "radius": 3,
+   "spacing": 11,
+   "text-style": 4
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Queue/QueueViews.swift": {
+   "button-style": 1,
+   "color": 1,
+   "component": 2,
+   "font-size": 1,
+   "frame": 2,
+   "opacity": 2,
+   "padding": 6,
+   "radius": 2,
+   "spacing": 9,
+   "text-style": 2
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/RootView.swift": {
+   "frame": 2,
+   "padding": 3,
+   "platform": 13,
+   "spacing": 3,
+   "text-style": 3
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Search/SearchView.swift": {
+   "padding": 1,
+   "spacing": 3
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Settings/SettingsHome.swift": {
+   "button-style": 3,
+   "color": 5,
+   "component": 2,
+   "font-size": 4,
+   "frame": 5,
+   "opacity": 11,
+   "padding": 10,
+   "platform": 12,
+   "radius": 2,
+   "spacing": 22,
+   "text-style": 5
+  },
+  "Packages/JellyfinAppKit/Sources/AppFeatures/Settings/SettingsView.swift": {
+   "button-style": 2,
+   "color": 4,
+   "frame": 3,
+   "opacity": 1,
+   "padding": 4,
+   "radius": 2,
+   "spacing": 8,
+   "text-style": 5
+  }
+ },
+ "unstoried": [
+  "Artwork",
+  "ColorWash",
+  "FocusBackdrop",
+  "MediaGrid",
+  "PillFace",
+  "PillSymbol",
+  "SubtitleText"
+ ]
+}

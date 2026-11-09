@@ -103,9 +103,15 @@ nonisolated struct LaunchOptions: Sendable {
     /// `-memoryGuardAt <MB>`: the subtitle memory guard trips with this much
     /// left (a very high one trips at once: checking the swap on a device).
     var memoryGuardMB: Int?
+    /// `-kit`: the component kit's catalog instead of the app.
+    var kit = false
+    /// `-kitSnapshot`: every kit preset as a picture in Caches/kit, then quit (scripts/kit-gallery.sh).
+    var kitSnapshot = false
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
         mock = arguments.contains("-mock")
+        kit = arguments.contains("-kit")
+        kitSnapshot = arguments.contains("-kitSnapshot")
         Silence.on = (mock && !arguments.contains("-sound")) || arguments.contains("-silent")   // -silent: a real server, no sound (diagnosis runs)
         // `-quickTimers` (UI tests): the app's deliberate waits at a fifth.
         // Set every launch, so an in-process test's can't carry into the next.

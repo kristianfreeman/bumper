@@ -94,7 +94,9 @@ public struct PillFace<Icon: View>: View {
     /// An image (a profile picture) fills the circle instead of sitting in it like a symbol.
     var fillsIcon = false
     let icon: Icon
-    @Environment(\.isFocused) private var focused
+    @Environment(\.isFocused) private var systemFocused
+    @Environment(\.kitFocused) private var kitFocused
+    private var focused: Bool { systemFocused || kitFocused }
     @Environment(\.isEnabled) private var enabled
     @Environment(\.theme) private var theme
 

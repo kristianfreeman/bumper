@@ -22,6 +22,22 @@ is made for all of them, in the same change:
   scrolling feel are checked on the real Apple TV (`scripts/device-*.sh`).
 - Tests use `-mock`, never a real Jellyfin sign-in.
 
+## The component kit
+
+Screens are built only from the kit (`DesignSystem`). A screen doesn't set
+its own sizes, fonts, colours, corners, opacities or button styles, branch on
+the platform, or define its own rows, cards, pills or panels.
+
+- A look the kit doesn't have becomes a parameter of a kit component, with a
+  knob and a preset in its story (`DesignSystem/Kit/KitStories.swift`). A new
+  component gets a story in the same change.
+- `scripts/kit-lint.py` (in the fast tier) fails a change that adds styling
+  to a screen. The baseline (`scripts/kit-baseline.json`) only goes down:
+  after moving screen code onto the kit, `scripts/kit-lint.py --update`.
+- See the kit: `-kit` opens the catalog on any device (live, with knobs);
+  `scripts/kit-gallery.sh` renders every preset on Mac, iPhone, iPad and TV
+  into one page (`build/kit-gallery/index.html`).
+
 ## Layout
 
 - Pages read their width from `@Environment(\.pageWidth)` (set around every

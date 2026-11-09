@@ -135,7 +135,7 @@ need_project() { [[ -d Bumper.xcodeproj ]] || xcodegen generate; }
 # swift test, debug. Its AppFeaturesTests are screens checked in-process (the
 # real app model on the mock, pages in a hidden window, found and pressed by
 # accessibility): see Tests/AppFeaturesTests/Harness/Screen.swift.
-fast() { need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-90}" swift test 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
+fast() { python3 scripts/kit-lint.py; need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-90}" swift test 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
 
 perf() { need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-180}" swift test -c release -Xswiftc -enable-testing 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
 

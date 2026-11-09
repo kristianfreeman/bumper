@@ -408,6 +408,7 @@ struct SettingsView: View {
                   value: "playbumper.com") { openURL(Brand.supportURL) },
             .link("source", "Source Code", "chevron.left.forwardslash.chevron.right", "Bumper is open source.", value: Brand.sourceCodeURL.host() ?? "") { openURL(Brand.sourceCodeURL) },
         ]
+        tiles.append(.link("kit", "Component Kit", "square.grid.2x2", "Everything the app is built from, to see and try.", value: nil) { navigate(.settings("kit")) })
         #if DEBUG
         tiles.append(.link("budgets", "Performance Budgets", "stopwatch", "Debug builds only.", value: nil) { navigate(.settings("budgets")) })
         #endif

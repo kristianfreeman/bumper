@@ -49,7 +49,9 @@ public struct OpenTile: View {
         let width: CGFloat
         let title: String?
         let detail: String?
-        @Environment(\.isFocused) private var focused
+        @Environment(\.isFocused) private var systemFocused
+        @Environment(\.kitFocused) private var kitFocused
+        private var focused: Bool { systemFocused || kitFocused }
         @Environment(\.theme) private var theme
         @Environment(\.playedNow) private var playedNow
 

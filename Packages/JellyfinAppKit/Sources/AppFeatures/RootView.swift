@@ -86,6 +86,28 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        if app.options.kit || app.options.kitSnapshot {
+            KitCatalogView()
+                .task { if app.options.kitSnapshot { Self.snapshotKit() } }
+        } else {
+            main
+        }
+    }
+
+    /// The gallery's pictures for this device, every theme, then quit.
+    private static func snapshotKit() {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "kit", directoryHint: .isDirectory)
+        try? FileManager.default.removeItem(at: dir)
+        do {
+            let index = try KitSnapshot.export(to: dir)
+            TraceFile.write("kit", "wrote \(index.entries.count) pictures to \(dir.path)")
+        } catch {
+            TraceFile.write("kit", "snapshot failed: \(error)")
+        }
+        exit(0)
+    }
+
+    @ViewBuilder private var main: some View {
         @Bindable var app = app
         ZStack {
             theme.backgroundGradient.ignoresSafeArea()
@@ -665,6 +687,7 @@ struct RoutedStack<Root: View>: View {
             case "capabilities": CapabilitiesView()
             #if DEBUG
             case "budgets": BudgetsView()
+            case "kit": KitCatalogView()
             #endif
             // Everything else is a section of the one Settings page.
             default: SettingsView(start: page == "root" ? nil : page)
