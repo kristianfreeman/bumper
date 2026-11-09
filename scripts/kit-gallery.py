@@ -37,6 +37,31 @@ for dev in devices:
         if e["theme"] not in themes:
             themes.append(e["theme"])
 
+# --publish: each story's pictures for a device packed into one JPEG (a
+# published page holds at most 511 files); each preset shows as a crop of it.
+PUBLISH = "--publish" in sys.argv
+sprites = {}   # (story, device) -> (file, {(preset, theme): (y offset pts, w, h)})
+if PUBLISH:
+    from PIL import Image
+    (out / "sprites").mkdir(exist_ok=True)
+    for sid, st in stories.items():
+        for dev in devices:
+            cells = [(p, t, e) for p, by_theme in st["presets"].items() for t, by_dev in by_theme.items() for d, e in by_dev.items() if d == dev]
+            if not cells:
+                continue
+            scale = indexes[dev]["scale"]
+            ims = [(p, t, e, Image.open(out / "img" / e["file"]).convert("RGB")) for p, t, e in cells]
+            # Sprites at 1.5x: sharp on a 2x screen once fitted, a third the bytes.
+            k = 1.5 / scale
+            ims = [(p, t, e, im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)) for p, t, e, im in ims]
+            W = max(im.width for *_, im in ims); H = sum(im.height for *_, im in ims)
+            sheet = Image.new("RGB", (W, H)); y = 0; where = {}
+            for p, t, e, im in ims:
+                sheet.paste(im, (0, y)); where[(p, t)] = (y / 1.5, e["width"], e["height"]); y += im.height
+            name = f"sprites/{dev}-{sid}.jpg"
+            sheet.save(out / name, quality=82, optimize=True)
+            sprites[(sid, dev)] = (name, where, W / 1.5, H / 1.5)
+
 order = sorted(stories, key=lambda k: (groups.index(stories[k]["group"]) if stories[k]["group"] in groups else 99, k))
 esc = html.escape
 
@@ -56,10 +81,17 @@ def preset_rows(sid, story):
                 e = by_theme.get(theme, {}).get(dev)
                 if not e:
                     continue
+                alt = f'{esc(story["name"])}, {esc(preset)}, {LABEL[dev]}'
+                if PUBLISH:
+                    name, where, sw, sh = sprites[(sid, dev)]
+                    y, w, h = where[(preset, theme)]
+                    pic = (f'<svg class=crop viewBox="0 {y:.1f} {w} {h}" width="{w}" height="{h}" role=img aria-label="{alt}" data-w="{w}">'
+                           f'<image href="{name}" width="{sw:.1f}" height="{sh:.1f}"/></svg>')
+                else:
+                    pic = f'<img loading=lazy src="img/{esc(e["file"])}" width="{e["width"]}" height="{e["height"]}" alt="{alt}" data-w="{e["width"]}">'
                 cells.append(
                     f'<figure class="shot" data-theme-name="{esc(theme)}" data-device="{dev}">'
-                    f'<div class=frame><img loading=lazy src="img/{esc(e["file"])}" width="{e["width"]}" height="{e["height"]}" '
-                    f'alt="{esc(story["name"])}, {esc(preset)}, {LABEL[dev]}" data-w="{e["width"]}"></div>'
+                    f'<div class=frame>{pic}</div>'
                     f'<figcaption>{LABEL[dev]} <span>{e["width"]}×{e["height"]} pt</span></figcaption></figure>')
         out_rows.append(f'<div class=preset><h4>{esc(preset)}</h4><div class=shots>{"".join(cells)}</div></div>')
     return "".join(out_rows)
@@ -138,7 +170,7 @@ body::before {{ content: ""; position: fixed; inset: 0 0 auto; height: env(safe-
 .shots {{ display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }}
 .shot {{ margin: 0; display: grid; gap: 6px; min-width: 0; max-width: 100%; }}
 .shot .frame {{ max-width: 100%; overflow: hidden; border-radius: 10px; outline: 1px solid var(--line); background: var(--ground-deep); }}
-.shot img {{ display: block; max-width: 100%; height: auto; }}
+.shot img, .shot svg {{ display: block; max-width: 100%; height: auto; }}
 .shot figcaption {{ font: 12px var(--mono); color: var(--text); }}
 .shot figcaption span {{ color: var(--quiet); }}
 @media (max-width: 760px) {{
@@ -173,11 +205,11 @@ function apply() {{
   const on = new Set(devs.filter(d => d.checked).map(d => d.dataset.device));
   for (const s of shots) s.hidden = s.dataset.themeName !== theme.value || !on.has(s.dataset.device);
   // Pictures are 2×: fitted, each is at most half its pixels and no wider than its column; actual size shows points 1:1.
-  for (const img of document.querySelectorAll('.shot img')) img.style.width = actual.checked ? img.dataset.w + 'px' : '';
+  for (const img of document.querySelectorAll('.shot img, .shot svg')) img.style.width = actual.checked ? img.dataset.w + 'px' : '';
 }}
 for (const c of [theme, actual, ...devs]) c.addEventListener('change', apply);
 apply();
 </script>
 """
-(out / "index.html").write_text(page)
+(out / ("publish.html" if PUBLISH else "index.html")).write_text(page)
 print(f"{out / 'index.html'}: {len(order)} components, {total} pictures from {', '.join(LABEL[d] for d in devices)}")

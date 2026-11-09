@@ -79,5 +79,5 @@ for p in $PLATFORMS; do
   esac
 done
 
-python3 scripts/kit-gallery.py "$OUT"
+python3 scripts/kit-gallery.py "$OUT"; python3 scripts/kit-gallery.py "$OUT" --publish
 say "done: $OUT/index.html"
