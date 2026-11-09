@@ -158,19 +158,10 @@ nonisolated private extension String {
     }
 }
 
-/// A card for an arrival: "+3 episodes" on the art, "Season 2 · Monday"
-/// under the name. A show with new episodes opens at its season.
-struct ArrivalCard: View {
-    let arrival: Arrival
-    let width: CGFloat
-    @Environment(AppModel.self) private var app
-    @Environment(\.navigate) private var navigate
-
-    var body: some View {
-        LandscapeCard(arrival.card, width: width, caption: Arrivals.caption(arrival), badge: Arrivals.badge(arrival)) {
-            if let episode = arrival.episode { navigate(.item(episode)) } else { app.select(arrival.card, navigate: navigate) }
-        }
-        .contextMenu { ItemContextMenu(item: arrival.episode ?? arrival.card) }
+extension Arrivals {
+    /// An arrival's card opened: a show with new episodes opens at its season.
+    @MainActor static func open(_ arrival: Arrival, app: AppModel, navigate: NavigateAction) {
+        if let episode = arrival.episode { navigate(.item(episode)) } else { app.select(arrival.card, navigate: navigate) }
     }
 }
 
@@ -179,27 +170,28 @@ struct ArrivalCard: View {
 struct ArrivalsPage: View {
     let spec: ArrivalsSpec
     @Environment(AppModel.self) private var app
+    @Environment(\.navigate) private var navigate
     @Environment(\.theme) private var theme
     @Environment(\.pageWidth) private var width
     @State private var arrivals: [Arrival]?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(spec.title).font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let arrivals, let lede = Arrivals.lede(spec.kind, arrivals) {
-                        Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText).transition(.opacity)
-                    }
-                }
+            VStack(alignment: .leading, spacing: Space.l) {
+                PageHeader(spec.title, lede: arrivals.flatMap { Arrivals.lede(spec.kind, $0) }, size: .small)
                 let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
                 let cardWidth = Layout.cardWidth(width, columns: columns)
                 ForEach(Arrivals.buckets(arrivals ?? []), id: \.title) { bucket in
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: Space.m) {
                         Text(bucket.title).font(.sectionTitle).foregroundStyle(theme.primaryText)
                         LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                                  alignment: .leading, spacing: Layout.shelfSpacing + 8) {
-                            ForEach(bucket.arrivals) { ArrivalCard(arrival: $0, width: cardWidth) }
+                                  alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
+                            ForEach(bucket.arrivals) { arrival in
+                                LandscapeCard(arrival.card, width: cardWidth, caption: Arrivals.caption(arrival), badge: Arrivals.badge(arrival)) {
+                                    Arrivals.open(arrival, app: app, navigate: navigate)
+                                }
+                                .contextMenu { ItemContextMenu(item: arrival.episode ?? arrival.card) }
+                            }
                         }
                     }
                     .tvFocusSection()
@@ -209,7 +201,7 @@ struct ArrivalsPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())

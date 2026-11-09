@@ -169,19 +169,18 @@ struct LibraryView: View {
                 guard let client = app.session?.client else { return }
                 Task { await model.shelves.near(id, client: client) }
             }) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(library.name ?? "Library").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let lede = model.lede { Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText) }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    PageHeader(library.name ?? "Library", lede: model.lede)
                     // Every one, A to Z, with its filters: a page of its own,
                     // not the rows' place on this one.
                     if let all = model.sections.first(where: { $0.id == "all" }) {
                         Pill([LibraryModel.allTitle(for: library), all.total.map { $0.formatted() }].compactMap { $0 }.joined(separator: " · "),
                              systemImage: "square.grid.2x2", alwaysShowsTitle: true) { navigate(.grid(all.seeAllSpec)) }
-                            .padding(.top, 8)
+                            .padding(.top, Space.xs)
                             .accessibilityIdentifier("library.all")
                     }
                 }
-                .padding(.top, 20)
+                .padding(.top, Space.m)
             }
         }
         .environment(\.focusTracker, tracker)
@@ -209,8 +208,8 @@ struct MoreLibrariesView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 40) {
-                Text("More").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
+            VStack(alignment: .leading, spacing: Space.xl) {
+                PageHeader("More")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.landscapeMin), spacing: Layout.cardSpacing)], alignment: .leading, spacing: Layout.shelfSpacing) {
                     ForEach(libraries) { library in
                         LandscapeCard(library, kind: .poster) { navigate(.library(library)) }
@@ -219,7 +218,7 @@ struct MoreLibrariesView: View {
                 .tvFocusSection()
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 60)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())
@@ -342,13 +341,12 @@ struct CollectionPage: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: Space.l) {
+                VStack(alignment: .leading, spacing: Space.s) {
                     // Ask sits with the title: at the end of the sentence it
                     // wrapped onto a line of its own.
-                    HStack(alignment: .firstTextBaseline, spacing: 24) {
-                        Text(spec.title).font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                        Spacer(minLength: 0)
+                    HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                        PageHeader(spec.title, size: .small)
                         if spec.items == nil {
                             Pill("Ask", systemImage: "mic", size: .small, alwaysShowsTitle: true) { asking = true }
                                 .accessibilityIdentifier("filter.ask")
@@ -358,7 +356,7 @@ struct CollectionPage: View {
                         Text(understood).font(.pageLede).foregroundStyle(theme.secondaryText).transition(.opacity)
                     } else if let lede {
                         Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText)
-                            .frame(maxWidth: 1200, alignment: .leading)
+                            .frame(maxWidth: Size.readable, alignment: .leading)
                             .transition(.opacity)
                     } else if spec.items == nil {
                         // Its line, held open until the total is in: the grid doesn't jump down.
@@ -366,14 +364,14 @@ struct CollectionPage: View {
                     }
                     if spec.items == nil {
                         FilterSentence(filter: $filter, genres: model.genres)
-                            .padding(.top, Platform.isTV ? 14 : 8)          // apart from the line above it
+                            .padding(.top, Space.s)          // apart from the line above it
                     }
                 }
                 .tvFocusSection()
                 let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
                 let cardWidth = Layout.cardWidth(width, columns: columns)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
+                          alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
                     // Nothing yet: cards' places, still, the size the cards will be
                     // (an empty grid filled all at once read as a flicker).
                     if model.items.isEmpty, !model.settled {
@@ -389,7 +387,7 @@ struct CollectionPage: View {
                     }
                 }
                 .tvFocusSection()
-                .opacity(model.refreshing && model.settled ? 0.5 : 1)      // dimmed for a new filter, not the first load
+                .dimmedWhile(model.refreshing && model.settled)      // dimmed for a new filter, not the first load
                 .animation(.easeOut(duration: 0.15), value: model.refreshing)
                 if model.settled, !model.refreshing, model.items.isEmpty {
                     Text("Nothing matches. Try removing a filter.")
@@ -397,7 +395,7 @@ struct CollectionPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .notesScrollActivity()
@@ -481,7 +479,7 @@ struct FilterSentence: View {
     /// use as a chip (its values, and Remove).
     private var menus: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 10) {
+            HStack(spacing: Space.s) {
                 Menu {
                     ForEach(CollectionFilter.Part.allCases.filter { $0 != .search }, id: \.self) { part in
                         Menu { partMenu(part) } label: { Label(title(part), systemImage: symbol(part)) }
@@ -500,21 +498,19 @@ struct FilterSentence: View {
                 .accessibilityIdentifier("filter.sort")
                 ForEach(filter.parts, id: \.self) { part in
                     Menu { partMenu(part) } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Space.xs) {
                             Text(filter.text(part))
-                            Image(systemName: "xmark").font(.fineText.weight(.bold)).opacity(0.7)
+                            Image(systemName: "xmark").font(.fineText.weight(.bold)).foregroundStyle(.secondary)
                         }
                     }
                     .tint(theme.accent)
                     .accessibilityIdentifier("filter.\(part.rawValue)")
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, Space.xxs)
         }
         .scrollIndicators(.hidden)
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .tint(theme.primaryText)
+        .chipMenus(tint: theme.primaryText)
     }
 
     @ViewBuilder private func partMenu(_ part: CollectionFilter.Part) -> some View {
@@ -538,12 +534,12 @@ struct FilterSentence: View {
     /// The TV: "Movies · unwatched · Filter · Sort" — pills that open a row
     /// of choices beneath.
     private var sentence: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            FlowLayout(spacing: 14) {
+        VStack(alignment: .leading, spacing: Space.m) {
+            FlowLayout(spacing: Space.s) {
                 Text(filter.libraryName)
-                    .font(.title3.weight(.semibold))
+                    .font(.headingText)
                     .foregroundStyle(theme.secondaryText)
-                    .frame(height: 64)
+                    .frame(height: PillSize.small.diameter)
                 ForEach(filter.parts, id: \.self) { part in
                     Pill(filter.text(part), systemImage: symbol(part), size: .small, active: true, alwaysShowsTitle: true) { toggle(.part(part)) }
                         .focused($focus, equals: .part(part))
@@ -558,8 +554,14 @@ struct FilterSentence: View {
             }
             .tvFocusSection()
             if let editing {
-                ChoiceRow(choices: choices(for: editing), focus: $focus) { choice in
-                    choose(choice, in: editing)
+                // One row of choices, scrolling sideways when there are many (genres).
+                PillStrip {
+                    ForEach(choices(for: editing)) { choice in
+                        Pill(choice.title, systemImage: choice.symbol ?? (choice.current ? "checkmark" : "circle"), size: .small,
+                             active: choice.current, alwaysShowsTitle: true) { choose(choice, in: editing) }
+                            .focused($focus, equals: .option(choice.id))
+                            .accessibilityIdentifier("filter.option.\(choice.id)")
+                    }
                 }
                 .tvFocusSection()
                 .id(editing)
@@ -733,30 +735,6 @@ struct FilterSentence: View {
         case .decade: "clock.arrow.circlepath"
         case .length: "timer"
         case .rating: "star.fill"
-        }
-    }
-
-    /// One row of choices, scrolling sideways when there are many (genres).
-    private struct ChoiceRow: View {
-        let choices: [Choice]
-        var focus: FocusState<Focus?>.Binding
-        let pick: (Choice) -> Void
-
-        var body: some View {
-            ScrollView(.horizontal) {
-                HStack(spacing: 14) {
-                    ForEach(choices) { choice in
-                        Pill(choice.title, systemImage: choice.symbol ?? (choice.current ? "checkmark" : "circle"), size: .small,
-                             active: choice.current, alwaysShowsTitle: true) { pick(choice) }
-                            .focused(focus, equals: .option(choice.id))
-                            .accessibilityIdentifier("filter.option.\(choice.id)")
-                    }
-                }
-                .padding(.vertical, 14)
-                .padding(.horizontal, 6)
-            }
-            .tvScrollClipDisabled()
-            .scrollIndicators(.hidden)
         }
     }
 }

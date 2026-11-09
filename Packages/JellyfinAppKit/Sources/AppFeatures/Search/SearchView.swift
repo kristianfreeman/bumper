@@ -56,10 +56,10 @@ struct SearchView: View {
                             ContentUnavailableView.search(text: query)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 360)          // centred under the keyboard
+                    .frame(maxWidth: .infinity, minHeight: Size.emptyState)          // centred under the keyboard
                 }
             }
-            .padding(.vertical, 40)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .onAppear {
@@ -136,9 +136,9 @@ private struct UnderstoodSection: View {
     private var width: CGFloat { Layout.cardWidth(available, columns: columns) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(alignment: .center, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .center, spacing: Space.m) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     Text(understood.filter.parts.map(understood.filter.text).joined(separator: " · ").capitalizedFirst)
                         .font(.sectionTitle).foregroundStyle(theme.primaryText)
                     Text(understood.items.isEmpty ? "Nothing in your library fits that yet." : "From your \(understood.filter.libraryName == "Everything" ? "library" : understood.filter.libraryName.lowercased()).")
@@ -157,7 +157,7 @@ private struct UnderstoodSection: View {
             }
             if !understood.items.isEmpty {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
+                          alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
                     ForEach(understood.items) { item in
                         LandscapeCard(item, width: width) { app.select(item, navigate: navigate) }
                             .contextMenu { ItemContextMenu(item: item) }

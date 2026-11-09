@@ -24,28 +24,20 @@ struct HomePickSection: View {
 
     /// The top of the page, not all of it: the first row shows below it,
     /// and the next one's title.
-    private var height: CGFloat {
-        switch Layout.device {
-        case .tv: 560
-        case .phone: 420
-        default: max(340, min(width * 0.4, 520))
-        }
-    }
+    private var height: CGFloat { Size.spotlight(width) }
     /// The picture runs up under the page's top padding, to the edge.
-    private var bleed: CGFloat { Platform.isTV ? 110 : 18 }
+    private var bleed: CGFloat { Size.spotlightBleed }
 
     var body: some View {
         if let pick = shown {
             ZStack(alignment: .bottomLeading) {
                 backdrop(pick.item)
-                VStack(alignment: .leading, spacing: Platform.isTV ? 40 : 20) {
-                    // Across the whole width: Up from anywhere along the row below lands on Play.
-                    words(pick)
-                        .frame(maxWidth: compact ? .infinity : width * 0.55, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .tvFocusSection()
-                }
-                .padding(.bottom, Platform.isTV ? 24 : 12)
+                // Across the whole width: Up from anywhere along the row below lands on Play.
+                words(pick)
+                    .frame(maxWidth: compact ? .infinity : width * 0.55, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .tvFocusSection()
+                    .padding(.bottom, Space.m)
             }
             .frame(height: height, alignment: .bottom)
             .accessibilityElement(children: .contain)
@@ -89,7 +81,7 @@ struct HomePickSection: View {
     private func words(_ pick: HomePicks.Pick) -> some View {
         let item = pick.item
         let episode = item.kind == .episode
-        return VStack(alignment: .leading, spacing: compact ? 8 : 14) {
+        return VStack(alignment: .leading, spacing: Space.s) {
             if !pick.reasonIsTimeLeft {
                 Text(pick.reason.uppercased())
                     .font(.labelText.weight(.bold))
@@ -100,7 +92,7 @@ struct HomePickSection: View {
                 HeroLogo(item: item, box: HeroLogo.box(for: Layout.device))
             } else {
                 Text(episode ? item.seriesName ?? "" : item.name ?? "")
-                    .font(.system(size: Layout.pageTitle, weight: .bold))
+                    .font(.pageTitle)
                     .foregroundStyle(theme.primaryText)
                     .lineLimit(2)
             }
@@ -116,10 +108,10 @@ struct HomePickSection: View {
                         .font(.detailText)
                         .foregroundStyle(theme.secondaryText)
                         .lineLimit(compact ? 2 : 3)
-                        .frame(maxWidth: 1000, alignment: .leading)
+                        .frame(maxWidth: Size.readable, alignment: .leading)
                 }
             }
-            HStack(spacing: Platform.isTV ? 22 : 14) {
+            HStack(spacing: Space.m) {
                 Pill(Self.playTitle(pick), systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) {
                     app.play(item)
                 }
@@ -135,7 +127,7 @@ struct HomePickSection: View {
                     .pillCaption(goTo)
                     .accessibilityIdentifier("home.pick.details")
             }
-            .padding(.top, compact ? 4 : 10)
+            .padding(.top, Space.xs)
             .environment(\.pillCaptions, true)
             // Play focused: get the stream ready, so Select starts at once.
             .onChange(of: playFocus?.wrappedValue) { _, focused in if focused == true { tracker?.focused(item, row: Self.row) } }

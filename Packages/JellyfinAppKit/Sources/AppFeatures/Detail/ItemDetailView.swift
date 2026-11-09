@@ -141,10 +141,8 @@ struct ItemDetailView: View {
 
     init(item: BaseItem) { _model = State(initialValue: DetailModel(item: item)) }
 
-    /// How tall the header is at least, its content at the bottom: on the
-    /// TV, Mac and iPad over the page's backdrop; an iPhone has the backdrop
-    /// as a band above it instead (`DetailHero`), and no room to spare.
-    private static let headerHeight: CGFloat = switch Layout.device { case .tv: 760; case .mac: 480; case .pad: 560; case .phone: 0 }
+    /// An iPhone's page has a form of its own: the backdrop as a band across
+    /// the top (`BackdropBand`), not behind the page, and Play as wide as it.
     private static var phone: Bool { Layout.device == .phone }
 
     var body: some View {
@@ -159,9 +157,9 @@ struct ItemDetailView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: Layout.shelfSpacing) {
                     VStack(alignment: .leading, spacing: 0) {
-                        if Self.phone { DetailHero(item: item).padding(.bottom, -72) }    // the title sits on the art's fade
+                        if Self.phone { BackdropBand(item: item).padding(.bottom, -BackdropBand.titleOverlap) }    // the title sits on the art's fade
                         header(item)
-                            .frame(minHeight: Self.headerHeight, alignment: .bottomLeading)
+                            .frame(minHeight: Size.detailHeader, alignment: .bottomLeading)
                             .padding(.horizontal, Layout.horizontalMargin)
                     }
                     .tvFocusSection()
@@ -185,7 +183,7 @@ struct ItemDetailView: View {
                         }
                     }
                 }
-                .padding(.bottom, 80)
+                .padding(.bottom, Space.xxl)
             }
             .tvScrollClipDisabled()
             .ignoresSafeArea(.container, edges: Self.phone ? .top : [])      // the art runs up under the status bar
@@ -253,22 +251,22 @@ struct ItemDetailView: View {
 
     /// Series page: show identity up top (small), then the selected episode.
     private func seriesHeader(_ series: BaseItem, episode: BaseItem?) -> some View {
-        VStack(alignment: .leading, spacing: Self.phone ? 12 : 18) {
+        VStack(alignment: .leading, spacing: Space.m) {
             TitleArt(item: series, small: true)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Space.xs) {
                 if let episode {
                     Text([episode.episodeLabel, episode.name].compactMap { $0 }.joined(separator: " · "))
-                        .font(Self.phone ? .headline : .title3.weight(.semibold)).foregroundStyle(theme.primaryText).lineLimit(1)
+                        .font(.detailHeading).foregroundStyle(theme.primaryText).lineLimit(1)
                     MetadataLine(item: episodeMetadata(episode))
                     Text(episode.overview ?? "")
                         .font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(3)
                         .spoilerBlur(episode.spoils(hidingSpoilers: app.settings.hideSpoilers), revealable: true)
-                        .frame(maxWidth: 1100, minHeight: Self.phone ? 0 : 90, alignment: .topLeading)   // fixed height: focus moves don't shift the buttons
+                        .frame(maxWidth: Size.readable, minHeight: Size.episodeOverview, alignment: .topLeading)   // fixed height: focus moves don't shift the buttons
                 } else {
                     // Its place kept while the episodes load: Play doesn't move when they're in.
-                    Text(" ").font(Self.phone ? .headline : .title3.weight(.semibold))
+                    Text(" ").font(.detailHeading)
                     MetadataLine(item: episodeMetadata(series)).hidden()
-                    Color.clear.frame(height: Self.phone ? 0 : 90)
+                    Color.clear.frame(height: Size.episodeOverview)
                 }
             }
             .id(episode?.id ?? "loading")
@@ -288,23 +286,44 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private func itemHeader(_ item: BaseItem) -> some View {
-        VStack(alignment: .leading, spacing: Self.phone ? 12 : 22) {
+        VStack(alignment: .leading, spacing: Space.m) {
             if item.kind == .episode, let series = item.seriesName {
-                Text(series).font(.title3).foregroundStyle(theme.secondaryText)
+                Text(series).font(.headingText.weight(.regular)).foregroundStyle(theme.secondaryText)
             }
             TitleArt(item: item, small: false)
             MetadataLine(item: item)
             if !model.badges.isEmpty {
-                HStack(spacing: 10) { ForEach(model.badges, id: \.self) { Badge($0) } }
+                HStack(spacing: Space.xs) { ForEach(model.badges, id: \.self) { Badge($0) } }
             }
             if let tagline = item.taglines?.first {
-                Text(tagline).font(.headline).foregroundStyle(theme.primaryText)
+                Text(tagline).font(.rowTitle).foregroundStyle(theme.primaryText)
             }
             if let overview = item.overview {
-                Text(overview).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(Self.phone ? 3 : 4).frame(maxWidth: 1100, alignment: .leading)
+                Text(overview).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(TextLines.overview).frame(maxWidth: Size.readable, alignment: .leading)
                     .spoilerBlur(item.spoils(hidingSpoilers: app.settings.hideSpoilers), revealable: true)
             }
             actionButtons(item)
+        }
+    }
+
+    /// An iPhone's Play: the width of the page, and what it'll do —
+    /// "Resume · 42m left", or, connected to a TV, on which TV.
+    private func widePlay(_ target: BaseItem) -> some View {
+        let tv = castLink?.connectedTo
+        let title = playLabel(target)
+        return VStack(alignment: .leading, spacing: Space.s) {
+            WideButton(tv.map { "\(title) on \($0)" } ?? title, systemImage: tv == nil ? "play.fill" : "play.tv.fill") { start(target) }
+                .focused($playFocused)
+                .accessibilityIdentifier("detail.play")
+            // This one, playing on the TV right now.
+            if let playing = castLink?.nowPlaying, playing.itemId == target.id, let on = castLink?.watching {
+                Label("\(playing.paused ? "Paused" : "Playing") on \(on) · \(CastLink.clock(playing.position)) of \(CastLink.clock(playing.duration))",
+                      systemImage: "tv")
+                    .font(.smallText.weight(.medium))
+                    .foregroundStyle(theme.secondaryText)
+                    .contentTransition(.numericText())
+                    .accessibilityIdentifier("detail.onTV")
+            }
         }
     }
 
@@ -314,16 +333,16 @@ struct ItemDetailView: View {
     @ViewBuilder
     private func actionButtons(_ item: BaseItem) -> some View {
         if Self.phone {
-            VStack(alignment: .leading, spacing: 16) {
-                if let target = model.playTarget { WidePlayButton(title: playLabel(target), target: target, focus: $playFocused) { start(target) } }
+            VStack(alignment: .leading, spacing: Space.l) {
+                if let target = model.playTarget { widePlay(target) }
                 // Bigger than the TV's, scaled: in a row that scrolls sideways if it has to.
                 ScrollView(.horizontal, showsIndicators: false) { secondaryRow(item, size: .large) }
                     .scrollClipDisabled()
             }
-            .padding(.top, 6)
+            .padding(.top, Space.xs)
             .environment(\.pillCaptions, true)
         } else {
-            HStack(spacing: 22) {
+            HStack(spacing: Space.m) {
                 // There from the start, focused, before a show's page knows
                 // which episode it plays ("Play", then "Play S1 · E1"): it
                 // used to appear once the episodes were in, focus going to
@@ -354,13 +373,13 @@ struct ItemDetailView: View {
             .onChange(of: playFocused) { _, focused in if focused { fromEpisodes = false } }
             .animation(.spring(duration: 0.3, bounce: 0.2), value: actionFocus)
             .animation(.spring(duration: 0.3, bounce: 0.2), value: playFocused)
-            .padding(.top, 8)
+            .padding(.top, Space.xs)
             .environment(\.pillCaptions, true)                   // touch and the Mac: what each button does
         }
     }
 
     private func secondaryRow(_ item: BaseItem, size: PillSize) -> some View {
-        HStack(spacing: Self.phone ? 16 : 22) {
+        HStack(spacing: Space.m) {
             if let target = model.playTarget {
                 if target.resumePosition != nil {
                     Pill("Start Over", systemImage: "gobackward", size: size) { start(target, resume: false) }
@@ -452,10 +471,11 @@ struct ItemDetailView: View {
     /// moving along the row moves the bar; picking a season jumps the row.
     private var episodesRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SeasonBar(seasons: model.seasons, selected: model.selectedSeason) { season in
-                model.selectedSeason = season.id
-                if let first = model.episodes(in: season.id).first {
-                    jumping = season.id
+            CapsuleTabs(model.seasons.map { CapsuleTabs.Tab(id: $0.id, title: $0.name ?? "Season", identifier: "season.\($0.indexNumber ?? 0)") },
+                        selected: model.selectedSeason) { season in
+                model.selectedSeason = season
+                if let first = model.episodes(in: season).first {
+                    jumping = season
                     withAnimation(.smooth(duration: 0.4)) { episodeScroll = first.id }
                 }
             }
@@ -473,7 +493,7 @@ struct ItemDetailView: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.vertical, 28)
+                .padding(.vertical, Space.cardLift)
             }
             .rowInMargins()                                   // a jump lands inside the margin
             .scrollPosition(id: $episodeScroll, anchor: .leading)
@@ -512,8 +532,8 @@ struct CastShelf: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Cast & Crew").font(.headline).foregroundStyle(theme.secondaryText).padding(.horizontal, Layout.horizontalMargin)
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text("Cast & Crew").font(.rowTitle).foregroundStyle(theme.secondaryText).padding(.horizontal, Layout.horizontalMargin)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: Layout.cardSpacing) {
                     // By place: someone who directed and acted in it is listed twice.
@@ -522,7 +542,7 @@ struct CastShelf: View {
                             .accessibilityIdentifier("person.\(person.id)")
                     }
                 }
-                .padding(.vertical, 28)
+                .padding(.vertical, Space.cardLift)
             }
             .rowInMargins()
             .scrollIndicators(.hidden)
@@ -583,185 +603,14 @@ struct TrackPicker: View {
     private func row(_ title: String, detail: String? = nil, on: Bool, pick: @escaping () -> Void) -> some View {
         Button(action: pick) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(title)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                    if let detail { Text(detail).font(.labelText).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 if on { Image(systemName: "checkmark") }
             }
         }
-    }
-}
-
-/// The title as the show's logo where there is one, else in type — sized
-/// to the page: never wider than it, so nothing lays out past the screen's
-/// edge while the image arrives.
-private struct TitleArt: View {
-    let item: BaseItem
-    /// A series page's: smaller, above the episode it describes.
-    let small: Bool
-    @Environment(\.pageWidth) private var pageWidth
-    @Environment(\.theme) private var theme
-
-    private var box: CGSize {
-        let tv = small ? CGSize(width: 440, height: 130) : CGSize(width: 640, height: 200)
-        let scale: CGFloat = switch Layout.device { case .tv: 1; case .mac: 0.7; case .pad: 0.75; case .phone: 0.55 }
-        let width = min((tv.width * scale).rounded(), (pageWidth * 0.8).rounded())
-        return CGSize(width: width, height: (tv.height * scale).rounded())
-    }
-
-    private var fontSize: CGFloat {
-        let tv: CGFloat = small ? 52 : 72
-        return switch Layout.device { case .tv: tv; case .mac: tv * 0.62; case .pad: tv * 0.66; case .phone: small ? 24 : 30 }
-    }
-
-    var body: some View {
-        if ArtworkSource.resolve(item, .logo) != nil && item.kind != .episode {
-            Artwork(item: item, kind: .logo, width: box.width, contentMode: .fit)
-                .frame(width: box.width, height: box.height, alignment: .bottomLeading)
-        } else {
-            Text(item.name ?? "")
-                .font(.system(size: fontSize, weight: .bold))
-                .foregroundStyle(theme.primaryText)
-                .lineLimit(small ? 1 : 2)
-                .minimumScaleFactor(0.8)
-        }
-    }
-}
-
-/// An iPhone's backdrop: a band of the art across the top (under the
-/// status bar) that fades into the page, instead of the whole screen.
-private struct DetailHero: View {
-    let item: BaseItem
-    @Environment(\.pageWidth) private var pageWidth
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        let width = pageWidth + 2 * Layout.horizontalMargin
-        let height = (width * 0.8).rounded()
-        Artwork(item: item, kind: .backdrop, width: width)
-            .frame(width: width, height: height)
-            .clipped()
-            .overlay {
-                LinearGradient(stops: [
-                    .init(color: theme.backgroundTop.opacity(0.35), location: 0),
-                    .init(color: .clear, location: 0.25),
-                    .init(color: theme.backgroundTop.opacity(0.6), location: 0.62),
-                    .init(color: theme.backgroundTop, location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-/// An iPhone's Play: the width of the page, and what it'll do —
-/// "Resume · 42m left", or, connected to a TV, on which TV.
-private struct WidePlayButton: View {
-    let title: String
-    let target: BaseItem
-    var focus: FocusState<Bool>.Binding
-    let play: () -> Void
-    @Environment(\.castLink) private var cast
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        let tv = cast?.connectedTo
-        VStack(alignment: .leading, spacing: 8) {
-            Button { play() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: tv == nil ? "play.fill" : "play.tv.fill")
-                    Text(tv.map { "\(title) on \($0)" } ?? title).lineLimit(1).minimumScaleFactor(0.8)
-                }
-                .font(.headline)
-                .foregroundStyle(theme.colorScheme == .light ? .white : .black)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(theme.accent, in: .capsule)
-                .contentShape(.capsule)
-            }
-            .buttonStyle(PillButtonStyle())
-            .focused(focus)
-            .accessibilityIdentifier("detail.play")
-            // This one, playing on the TV right now.
-            if let playing = cast?.nowPlaying, playing.itemId == target.id, let on = cast?.watching {
-                Label("\(playing.paused ? "Paused" : "Playing") on \(on) · \(CastLink.clock(playing.position)) of \(CastLink.clock(playing.duration))",
-                      systemImage: "tv")
-                    .font(.smallText.weight(.medium))
-                    .foregroundStyle(theme.secondaryText)
-                    .contentTransition(.numericText())
-                    .accessibilityIdentifier("detail.onTV")
-            }
-        }
-    }
-}
-
-/// The seasons, as the top nav shows its tabs: the season you're in lit,
-/// focus (the TV) white.
-struct SeasonBar: View {
-    let seasons: [BaseItem]
-    let selected: String?
-    let pick: (BaseItem) -> Void
-    @Environment(\.theme) private var theme
-
-    /// The seasons in their capsule, as wide as they need; more than fit
-    /// (35 seasons of a long-runner) scroll inside it, the capsule ending
-    /// at the page's margin and the selected one kept in view.
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            tabs.padding(Platform.isTV ? 8 : 4)
-                .background(theme.primaryText.opacity(0.08), in: .capsule)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    tabs.padding(Platform.isTV ? 8 : 4)
-                }
-                .scrollIndicators(.hidden)
-                .background(theme.primaryText.opacity(0.08), in: .capsule)
-                .clipShape(.capsule)
-                .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
-                .onChange(of: selected) { _, now in
-                    guard let now else { return }
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(now, anchor: .center) }
-                }
-            }
-        }
-        .padding(.vertical, Platform.isTV ? 12 : 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .tvFocusSection()
-        .animation(.spring(duration: 0.3, bounce: 0.12), value: selected)
-    }
-
-    private var tabs: some View {
-        HStack(spacing: Platform.isTV ? 6 : 2) {
-            ForEach(seasons) { season in
-                Button { pick(season) } label: { SeasonTab(title: season.name ?? "Season", selected: selected == season.id) }
-                    .buttonStyle(PillButtonStyle())
-                    .id(season.id)
-                    .accessibilityIdentifier("season.\(season.indexNumber ?? 0)")
-                    .accessibilityAddTraits(selected == season.id ? .isSelected : [])
-            }
-        }
-    }
-}
-
-private struct SeasonTab: View {
-    let title: String
-    let selected: Bool
-    @Environment(\.isFocused) private var focused
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        Text(title)
-            .font(Platform.isTV ? .callout.weight(.semibold) : .subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, Platform.isTV ? 28 : 14)
-            .padding(.vertical, Platform.isTV ? 12 : 7)
-            .foregroundStyle(focused ? Color.black : selected ? theme.primaryText : theme.secondaryText)
-            .background {
-                if focused { Capsule().fill(.white) } else if selected { Capsule().fill(theme.primaryText.opacity(0.16)) }
-            }
-            .scaleEffect(focused ? 1.06 : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.15), value: focused)
-            .contentShape(.capsule)
     }
 }
 
