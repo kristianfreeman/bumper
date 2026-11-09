@@ -18,20 +18,16 @@ struct EndCardView: View {
     /// Focus is on the first choice: from here a move is you, not the card.
     @State private var settled = false
 
-    private var tv: Bool { Platform.isTV }
-    private var phone: Bool { Layout.device == .phone }
-
     var body: some View {
         let item = controller.item
-        VStack(spacing: tv ? 44 : 22) {
-            VStack(spacing: tv ? 8 : 3) {
+        VStack(spacing: Space.xl) {
+            VStack(spacing: Space.xs) {
                 Text("That was \(Self.thatWas(item))")
-                    .font(tv ? .callout : .footnote)
-                    .foregroundStyle(.white.opacity(0.65))
-                Text("What now?").font(tv ? .title2.bold() : .title3.bold())
+                    .font(.detailText)
+                    .foregroundStyle(VideoInk.secondary)
+                Text("What now?").font(.headingText.weight(.bold))
             }
-            let layout = phone ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: tv ? 32 : 14))
-            layout {
+            ChoiceGroup {
                 if let next = card.next {
                     let words = ItemAbout.nextLines(next, after: item)
                     EndChoice(kicker: card.countdown > 0 && !card.held ? "Keep going · in \(card.countdown) s" : "Keep going",
@@ -61,23 +57,17 @@ struct EndCardView: View {
                     Task { await controller.doneForTonight() }
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)       // all as tall as the tallest
-            .frame(maxWidth: phone ? .infinity : (tv ? 1720 : 1100))
             if card.atCredits {
-                Button("Keep the Credits") { controller.keepCredits() }
-                    .font(tv ? .callout : .footnote.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-                    #if !os(tvOS)
-                    .buttonStyle(.plain)
-                    #endif
+                Button { controller.keepCredits() } label: { CapsuleLabel("Keep the Credits") }
+                    .buttonStyle(BareButtonStyle())
                     .focused(focus, equals: .option("end-credits"))
                     .accessibilityIdentifier("option.end-credits")
             }
         }
-        .padding(.horizontal, phone ? 16 : 40)
+        .padding(.horizontal, Layout.horizontalMargin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(card.atCredits ? 0.72 : 0.94).ignoresSafeArea())
-        .foregroundStyle(.white)
+        .background((card.atCredits ? VideoInk.dim : VideoInk.shade).ignoresSafeArea())
+        .foregroundStyle(VideoInk.primary)
         .environment(\.colorScheme, .dark)
         .tvFocusSection()
         .accessibilityElement(children: .contain)
@@ -92,9 +82,7 @@ struct EndCardView: View {
         }
         // Moving the remote (or the arrow keys) stops the countdown: you're choosing.
         .onChange(of: focus.wrappedValue) { _, _ in if settled { controller.holdCountdown() } }
-        #if !os(iOS)
-        .onMoveCommand { _ in controller.holdCountdown() }
-        #endif
+        .tvMoveCommand { _ in controller.holdCountdown() }
     }
 
     private static func isChoice(_ f: PlayerView.PlayerFocus?) -> Bool {
@@ -136,8 +124,8 @@ struct EndCardView: View {
     }
 }
 
-/// One of the end card's choices: a picture (or a symbol), what it is, and
-/// for Keep Going the countdown along its foot.
+/// One of the end card's choices (the kit's `ChoiceCard`): a picture (or a
+/// symbol), what it is, and for Keep Going the countdown along its foot.
 private struct EndChoice: View {
     let kicker: String?
     let title: String
@@ -154,85 +142,13 @@ private struct EndChoice: View {
     var focus: FocusState<PlayerView.PlayerFocus?>.Binding
     let action: () -> Void
 
-    private var tv: Bool { Platform.isTV }
-    private var phone: Bool { Layout.device == .phone }
-
     var body: some View {
-        Button(action: action) { Face(choice: self) }
-            .buttonStyle(BareButtonStyle())
-            .focused(focus, equals: .option(id))
-            .accessibilityIdentifier("option.\(id)")
-    }
-
-    private struct Face: View {
-        let choice: EndChoice
-        @Environment(\.isFocused) private var focused
-
-        var body: some View {
-            let tv = choice.tv, phone = choice.phone
-            let artWidth: CGFloat = tv ? 380 : (phone ? 112 : 240)
-            let stack = phone ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading, spacing: tv ? 16 : 10))
-            stack {
-                Group {
-                    if let art = choice.art {
-                        Artwork(item: art, kind: .landscape, width: artWidth)
-                    } else {
-                        Image(systemName: choice.symbol ?? "circle")
-                            .font(.system(size: tv ? 64 : (phone ? 22 : 34), weight: .light))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(.white.opacity(0.08))
-                    }
-                }
-                .frame(width: phone ? artWidth : nil, height: phone ? artWidth * 9 / 16 : nil)
-                .frame(maxWidth: phone ? nil : .infinity)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: tv ? 16 : 9))
-                VStack(alignment: .leading, spacing: tv ? 4 : 2) {
-                    if let kicker = choice.kicker {
-                        Text(kicker)
-                            .textCase(.uppercase)
-                            .font((tv ? Font.caption : .caption2).weight(.bold))
-                            .foregroundStyle(choice.accent ?? .white.opacity(0.6))
-                            .contentTransition(.numericText(countsDown: true))
-                    }
-                    Text(choice.title).font(tv ? .headline : .subheadline.weight(.bold)).lineLimit(2)
-                    if let detail = choice.detail, !detail.isEmpty {
-                        Text(detail).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
-                    }
-                    if let facts = choice.facts {
-                        Text(facts).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                            .padding(.top, tv ? 4 : 2)
-                    }
-                    if let about = choice.about, !about.isEmpty {
-                        Text(about).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(phone ? 2 : 3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, tv ? 6 : 3)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(tv ? 18 : 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(.white.opacity(tv && focused ? 0.2 : 0.09), in: .rect(cornerRadius: tv ? 24 : 14))
-            .overlay(alignment: .bottom) {
-                if let progress = choice.progress, progress > 0 {
-                    GeometryReader { g in
-                        Rectangle().fill(choice.accent ?? .white).frame(width: g.size.width * progress, height: 3)
-                            .animation(.linear(duration: 1), value: progress)
-                    }
-                    .frame(height: 3)
-                }
-            }
-            .clipShape(.rect(cornerRadius: tv ? 24 : 14))
-            .overlay {
-                if let accent = choice.accent, !tv || !focused {
-                    RoundedRectangle(cornerRadius: tv ? 24 : 14).stroke(accent, lineWidth: 2)
-                }
-            }
-            .scaleEffect(tv && focused ? 1.05 : 1)
-            .shadow(color: .black.opacity(tv && focused ? 0.5 : 0), radius: 24, y: 12)
-            .animation(.easeOut(duration: 0.15), value: focused)
-            .contentShape(.rect)
+        Button(action: action) {
+            ChoiceCard(kicker: kicker, title: title, detail: detail, facts: facts, about: about,
+                       picture: art.map { .art($0) } ?? .symbol(symbol ?? "circle"), accent: accent, progress: progress)
         }
+        .buttonStyle(BareButtonStyle())
+        .focused(focus, equals: .option(id))
+        .accessibilityIdentifier("option.\(id)")
     }
 }

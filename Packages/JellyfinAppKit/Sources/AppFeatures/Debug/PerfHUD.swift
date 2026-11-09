@@ -26,27 +26,28 @@ struct PerfHUD: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let snapshot = Metrics.shared.snapshot()
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("PERF").font(.caption2.bold())
-                    Spacer()
-                    Text(memoryString).font(.caption2.monospacedDigit())
-                }
-                ForEach(rows, id: \.1) { label, key in
-                    if let s = snapshot[key] {
-                        HStack(spacing: 12) {
-                            Circle().fill(color(for: key, summary: s)).frame(width: 10, height: 10)
-                            Text(label).font(.caption2)
-                            Spacer(minLength: 16)
-                            Text("\(fmt(s.p50)) / \(fmt(s.p95))").font(.caption2.monospacedDigit())
-                            Text("n=\(s.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            Panel {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    HStack {
+                        Text("PERF").bold()
+                        Spacer()
+                        Text(memoryString).monospacedDigit()
+                    }
+                    ForEach(rows, id: \.1) { label, key in
+                        if let s = snapshot[key] {
+                            HStack(spacing: Space.s) {
+                                Image(systemName: "circle.fill").foregroundStyle(color(for: key, summary: s))
+                                Text(label)
+                                Spacer(minLength: Space.m)
+                                Text("\(fmt(s.p50)) / \(fmt(s.p95))").monospacedDigit()
+                                Text("n=\(s.count)").monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
+                .font(.fineText)
             }
-            .padding(20)
-            .frame(width: 520)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .frame(maxWidth: Size.form)
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("perf.hud")
             .accessibilityValue(Metrics.shared.snapshotJSON())

@@ -24,7 +24,7 @@ struct WatchPanelContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: Space.l) {
                 if showsHeader { WatchHeader(controller: controller) }
                 Picker("Show", selection: $tab) {
                     ForEach(MoreTab.allCases) { Text($0.title).tag($0) }
@@ -41,9 +41,9 @@ struct WatchPanelContent: View {
                     PlaybackSettings(controller: controller)
                 }
             }
-            .padding(.horizontal, Layout.device == .phone ? 16 : 28)     // in line with the controls
-            .padding(.top, 14)
-            .padding(.bottom, 24)
+            .padding(.horizontal, Layout.horizontalMargin)     // in line with the controls
+            .padding(.top, Space.m)
+            .padding(.bottom, Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.hidden)
@@ -58,12 +58,12 @@ struct WatchHeader: View {
 
     var body: some View {
         let item = controller.item
-        VStack(alignment: .leading, spacing: 8) {
-            Text(item.name ?? "").font(.title3.bold()).lineLimit(2)
-            Text(ItemAbout.facts(item)).font(.footnote).foregroundStyle(.white.opacity(0.65)).lineLimit(2)
+        VStack(alignment: .leading, spacing: Space.s) {
+            Text(item.name ?? "").font(.headingText.weight(.bold)).lineLimit(2)
+            Text(ItemAbout.facts(item)).font(.smallText).foregroundStyle(VideoInk.secondary).lineLimit(2)
             let badges = MediaSource.badges(controller.plan?.mediaSource ?? item.mediaSources?.first)
             if !badges.isEmpty {
-                HStack(spacing: 6) { ForEach(badges, id: \.self) { Badge($0) } }
+                HStack(spacing: Space.xs) { ForEach(badges, id: \.self) { Badge($0) } }
                     .accessibilityElement(children: .combine)
             }
         }
@@ -81,25 +81,25 @@ struct UpNextList: View {
     var body: some View {
         let list = controller.upNextList
         let ends = controller.upNextEnds(now: app.queue.now)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.xxs) {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, next in
                 let words = ItemAbout.nextLines(next, after: controller.item)
                 Button { app.play(next) } label: {
-                    HStack(spacing: 12) {
-                        Artwork(item: next, kind: .landscape, width: 112)
-                            .frame(width: 112, height: 63)
-                            .clipShape(.rect(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(words.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    HStack(spacing: Space.m) {
+                        Artwork(item: next, kind: .landscape, width: Size.still)
+                            .frame(width: Size.still, height: Size.still * 9 / 16)
+                            .clipShape(.rect(cornerRadius: Radius.s))
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(words.title).font(.detailText.weight(.semibold)).lineLimit(2)
                             Text(detail(next, first: i == 0, ends: i < ends.count ? ends[i] : nil, words: words.detail))
-                                .font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                                .font(.labelText).foregroundStyle(VideoInk.tertiary).lineLimit(1)
                         }
                         Spacer(minLength: 0)
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, Space.xs)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BareButtonStyle())
                 .contextMenu {
                     if app.queue.contains(next.id) {
                         Button("Remove from Up Next", systemImage: "minus.circle", role: .destructive) { controller.removeFromUpNext(next.id) }
@@ -109,23 +109,23 @@ struct UpNextList: View {
             }
             if list.isEmpty {
                 Text("Nothing's next. The player closes when this ends.")
-                    .font(.footnote).foregroundStyle(.white.opacity(0.6))
-                    .padding(.vertical, 8)
+                    .font(.smallText).foregroundStyle(VideoInk.tertiary)
+                    .padding(.vertical, Space.s)
             }
             if controller.canAddToUpNext {
                 Button(action: add) {
-                    HStack(spacing: 12) {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(.white.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                            .frame(width: 112, height: 63)
-                            .overlay { Image(systemName: "plus").font(.title3.weight(.semibold)).foregroundStyle(.white.opacity(0.8)) }
-                        Text("Add to Up Next").font(.subheadline.weight(.semibold))
+                    HStack(spacing: Space.m) {
+                        RoundedRectangle(cornerRadius: Radius.s)
+                            .strokeBorder(VideoInk.tertiary, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                            .frame(width: Size.still, height: Size.still * 9 / 16)
+                            .overlay { Image(systemName: "plus").font(.headingText).foregroundStyle(VideoInk.secondary) }
+                        Text("Add to Up Next").font(.detailText.weight(.semibold))
                         Spacer(minLength: 0)
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, Space.xs)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BareButtonStyle())
                 .accessibilityIdentifier("upnext.add")
             }
         }
@@ -147,7 +147,7 @@ private struct PlaybackSettings: View {
 
     var body: some View {
         let timer = app.sleepTimer
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: Space.l) {
             LabeledContent("Stop Playing") {
                 Picker("Stop Playing", selection: Binding(get: { timer.mode }, set: { mode in
                     if mode == .off { timer.reset() } else { timer.set(mode) }
@@ -164,7 +164,7 @@ private struct PlaybackSettings: View {
                 Text("Stops in \(left)").font(.labelText.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
-        .padding(.top, 4)
+        .padding(.top, Space.xs)
     }
 }
 
@@ -174,7 +174,7 @@ private struct WatchAbout: View {
 
     var body: some View {
         let item = controller.item
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Space.m) {
             ItemAbout(controller: controller, showsName: false, showsSide: false)
             if let starring = ItemAbout.starring(item) {
                 credit("Starring", starring)
@@ -186,9 +186,9 @@ private struct WatchAbout: View {
     }
 
     private func credit(_ label: String, _ names: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.white.opacity(0.6))
-            Text(names).font(.footnote.weight(.semibold))
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(label).font(.labelText).foregroundStyle(VideoInk.tertiary)
+            Text(names).font(.smallText.weight(.semibold))
         }
     }
 }
@@ -214,43 +214,41 @@ struct AddToUpNextSheet: View {
                 }
             }
             .navigationTitle("Add to Up Next")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
         .presentationDetents([.medium, .large])
-        .frame(minWidth: Platform.isMac ? 460 : nil, minHeight: Platform.isMac ? 520 : nil)
+        .macSheetSize()
         .accessibilityIdentifier("upnext.sheet")
     }
 
     private func row(_ other: BaseItem) -> some View {
         let queued = app.queue.contains(other.id)
         let automatic = controller.isAutomatic(other.id)
-        return HStack(spacing: 12) {
-            Artwork(item: other, kind: .landscape, width: 96)
-                .frame(width: 96, height: 54)
-                .clipShape(.rect(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 2) {
+        return HStack(spacing: Space.m) {
+            Artwork(item: other, kind: .landscape, width: Size.still)
+                .frame(width: Size.still, height: Size.still * 9 / 16)
+                .clipShape(.rect(cornerRadius: Radius.s))
+            VStack(alignment: .leading, spacing: Space.xxs) {
                 let words = ItemAbout.nextLines(other, after: controller.item)
-                Text(words.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(words.title).font(.detailText.weight(.semibold)).lineLimit(2)
                 if let detail = words.detail ?? other.runtime.map(MetadataLine.runtimeString) {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(detail).font(.labelText).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
             if automatic {
-                Text("Plays next").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Plays next").font(.labelText.weight(.semibold)).foregroundStyle(.secondary)
             } else {
                 Button { controller.toggleUpNext(other) } label: {
                     Image(systemName: queued ? "checkmark.circle.fill" : "plus.circle")
-                        .font(.title2)
+                        .font(.symbol(Size.iconM, weight: .regular))
                         .symbolRenderingMode(.hierarchical)
                         .contentTransition(.symbolEffect(.replace))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BareButtonStyle())
                 .accessibilityLabel(queued ? "Take \(other.name ?? "it") out of Up Next" : "Add \(other.name ?? "it") to Up Next")
                 .accessibilityIdentifier("upnext.toggle.\(other.id)")
             }
