@@ -36,7 +36,6 @@ struct TouchControls: View {
     /// The split's (either part): Full Screen goes back, and More is right there below.
     private var docked: Bool { style != .full }
     private var playing: Bool { engine.status != .paused }
-    private var phone: Bool { Layout.device == .phone }
     /// A phone on its side, or the split's band of picture: little height, so smaller and closer.
     private var short: Bool { vertical == .compact || style == .overPicture }
 
@@ -55,48 +54,42 @@ struct TouchControls: View {
                 menuRow
             }
         }
-        .padding(.horizontal, phone ? 16 : 28)
-        .padding(.top, style == .menus ? 14 : short ? 8 : 4)
-        .padding(.bottom, style == .menus ? 0 : short ? 6 : phone ? 4 : 20)
-        .foregroundStyle(.white)
+        .padding(.horizontal, Layout.horizontalMargin)
+        .padding(.top, style == .menus ? Space.m : short ? Space.s : Space.xs)
+        .padding(.bottom, style == .menus ? 0 : short ? Space.xs : Space.l)
+        .foregroundStyle(VideoInk.primary)
         .environment(\.colorScheme, .dark)                      // glass and menus, dark over the picture
     }
 
     // MARK: Top
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 12) {
-            glassButton("xmark", "Close", size: 17) { close() }
+        HStack(alignment: .center, spacing: Space.m) {
+            glassButton("xmark", "Close", size: .regular) { close() }
                 .accessibilityIdentifier("player.close")
-            VStack(alignment: .leading, spacing: 1) {
-                if let kicker { Text(kicker).font(.labelText.weight(.semibold)).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
-                Text(controller.item.name ?? "").font(phone ? .headline : .title3.weight(.semibold)).lineLimit(1)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                if let kicker { Text(kicker).font(.labelText.weight(.semibold)).foregroundStyle(VideoInk.secondary).lineLimit(1) }
+                Text(controller.item.name ?? "").font(.headingText).lineLimit(1)
             }
             Spacer(minLength: 0)
             if let split {
                 glassButton(docked ? "arrow.up.left.and.arrow.down.right" : (splitsBeside ? "rectangle.split.2x1" : "rectangle.split.1x2"),
-                            docked ? "Full Screen" : (splitsBeside ? "Show Details Beside" : "Show Details Below"), size: 15) { split() }
+                            docked ? "Full Screen" : (splitsBeside ? "Show Details Beside" : "Show Details Below")) { split() }
                     .accessibilityIdentifier("player.layout")
             }
             // Settings → Speakers Button: the system's speaker picker, a press away.
             if app.settings.speakersButton {
-                SpeakerPickerButton(size: 24)                    // the system's own button, in a glass circle like the rest
-                    .frame(width: 40, height: 40)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                GlassDisc { SpeakerPickerButton(size: Size.iconM) }   // the system's own button, in a glass circle like the rest
             }
             // Only where this item's player can float its picture here.
             if let pip = engine.pictureInPicture, pip.isPossible || pip.isActive {
-                glassButton(pip.isActive ? "pip.exit" : "pip.enter", pip.isActive ? "Exit Picture in Picture" : "Picture in Picture", size: 15) {
+                glassButton(pip.isActive ? "pip.exit" : "pip.enter", pip.isActive ? "Exit Picture in Picture" : "Picture in Picture") {
                     controller.togglePictureInPicture()
                 }
                 .accessibilityIdentifier("player.pip")
             }
             if controller.isBackground {
-                Label("Untracked", systemImage: "infinity")
-                    .font(.labelText.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.white.opacity(0.85), in: .capsule)
+                StatusTag("Untracked", systemImage: "infinity")
                     .accessibilityIdentifier("player.backgroundTag")
             }
         }
@@ -112,12 +105,11 @@ struct TouchControls: View {
     // MARK: Middle
 
     private var transport: some View {
-        let small: CGFloat = short ? 22 : phone ? 26 : 30
-        return HStack(spacing: short ? 56 : phone ? 40 : 64) {
-            glassButton("gobackward.10", "Back 10 seconds", size: small) { Task { await controller.skip(by: .seconds(-10)) } }
-            glassButton(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", size: small * 1.45) { controller.togglePlayPause() }
+        HStack(spacing: Space.xxxl) {
+            glassButton("gobackward.10", "Back 10 seconds", size: .skip) { Task { await controller.skip(by: .seconds(-10)) } }
+            glassButton(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", size: .play) { controller.togglePlayPause() }
                 .accessibilityIdentifier("player.playPause")
-            glassButton("goforward.10", "Forward 10 seconds", size: small) { Task { await controller.skip(by: .seconds(10)) } }
+            glassButton("goforward.10", "Forward 10 seconds", size: .skip) { Task { await controller.skip(by: .seconds(10)) } }
                 .accessibilityIdentifier("player.forward")
         }
     }
@@ -125,7 +117,7 @@ struct TouchControls: View {
     // MARK: Bottom
 
     private var bottom: some View {
-        VStack(alignment: .leading, spacing: short ? 4 : 8) {
+        VStack(alignment: .leading, spacing: short ? Space.xs : Space.s) {
             timeline
             menuRow
         }
@@ -138,20 +130,21 @@ struct TouchControls: View {
     }
 
     private var menuRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Space.s) {
             Text(facts)
                 .font(.labelText.weight(.medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(VideoInk.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.s)
             languagesMenu
             if !docked {
                 // Docked, More is the panel below.
-                HStack(spacing: 6) {
-                    glassButton(controller.isBackground || app.sleepTimer.isActive ? "ellipsis.circle.fill" : "ellipsis.circle", "More", size: 15) { showsMore = true }
-                    if let left = app.sleepTimer.shortLabel, !phone || !short {
-                        Text(left).font(.labelText.weight(.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                HStack(spacing: Space.xs) {
+                    glassButton(controller.isBackground || app.sleepTimer.isActive ? "ellipsis.circle.fill" : "ellipsis.circle", "More") { showsMore = true }
+                    // Not on a phone on its side: no room.
+                    if let left = app.sleepTimer.shortLabel, vertical != .compact {
+                        Text(left).font(.labelText.weight(.semibold).monospacedDigit()).foregroundStyle(VideoInk.secondary)
                     }
                 }
                 .accessibilityIdentifier("control.more")
@@ -195,7 +188,7 @@ struct TouchControls: View {
                 .pickerStyle(.inline)
             }
         } label: {
-            glassFace(controller.selectedSubtitle != nil || controller.foundSubtitle != nil ? "captions.bubble.fill" : "captions.bubble", size: 15)
+            GlassDisc(controller.selectedSubtitle != nil || controller.foundSubtitle != nil ? "captions.bubble.fill" : "captions.bubble")
         }
         .bareMenu()
         .accessibilityLabel("Audio & Subtitles")
@@ -205,28 +198,18 @@ struct TouchControls: View {
 
     // MARK: Pieces
 
-    private func glassButton(_ symbol: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+    /// An icon in a glass circle, big enough to hit. On (subtitles,
+    /// Background, a sleep timer) shows as the filled glyph alone, as on the
+    /// TV: a lit button read as a selected one.
+    private func glassButton(_ symbol: String, _ label: String, size: GlassDiscSize = .small, action: @escaping () -> Void) -> some View {
         Button {
             action()
             poke()
         } label: {
-            glassFace(symbol, size: size)
+            GlassDisc(symbol, size: size, compact: short)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(BareButtonStyle())
         .accessibilityLabel(label)
-    }
-
-    /// An icon in a glass circle (tinted while `on`), big enough to hit.
-    /// On (subtitles, Background, a sleep timer) shows as the filled glyph
-    /// alone, as on the TV: a lit button read as a selected one.
-    private func glassFace(_ symbol: String, size: CGFloat) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: size, weight: .semibold))
-            .contentTransition(.symbolEffect(.replace))
-            .foregroundStyle(.white)
-            .frame(width: max(40, size * 2.4), height: max(40, size * 2.4))
-            .glassEffect(.regular.interactive(), in: .circle)
-            .contentShape(.circle)
     }
 }
 
@@ -240,7 +223,7 @@ struct FindSubtitlesSheet: View {
             Group {
                 switch controller.subtitleSearch {
                 case .idle, .searching:
-                    VStack(spacing: 14) {
+                    VStack(spacing: Space.m) {
                         ProgressView()
                         Text("Searching…").foregroundStyle(.secondary)
                     }
@@ -254,7 +237,7 @@ struct FindSubtitlesSheet: View {
                             done()
                         } label: {
                             HStack {
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: Space.xxs) {
                                     Text(sub.name).lineLimit(2)
                                     Text(FoundSubtitles.detail(sub, best: i == 0)).font(.labelText.weight(i == 0 && FoundSubtitles.isClearFit(sub) ? .bold : .regular))
                                         .foregroundStyle(i == 0 && FoundSubtitles.isClearFit(sub) ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -268,7 +251,7 @@ struct FindSubtitlesSheet: View {
                 }
             }
             .navigationTitle("Find Subtitles")
-            .navigationBarTitleDisplayModeInline()
+            .inlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) } }
         }
         .presentationDetents([.medium, .large])
@@ -286,21 +269,11 @@ struct MoreSheet: View {
         NavigationStack {
             WatchPanelContent(controller: controller, showsHeader: false, opensOn: .info)
                 .navigationTitle(controller.item.name ?? "")
-                .navigationBarTitleDisplayModeInline()
+                .inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
         .preferredColorScheme(.dark)
-    }
-}
-
-private extension View {
-    @ViewBuilder func navigationBarTitleDisplayModeInline() -> some View {
-        #if os(iOS)
-        navigationBarTitleDisplayMode(.inline)
-        #else
-        self
-        #endif
     }
 }
 #endif

@@ -27,77 +27,17 @@ enum MoreTab: String, CaseIterable, Hashable, Identifiable {
     }
 }
 
-/// A short-lived glyph confirming a press (pause, play, ±10 s).
-struct Flash: Equatable {
-    enum Edge { case leading, center, trailing }
-    let id = UUID()
-    let symbol: String
-    let edge: Edge
-    /// Presses in a row on the same side ("−30 s" after three).
-    var count = 1
-}
+/// A short-lived glyph confirming a press (pause, play, ±10 s): the kit's
+/// `PressFlash`, drawn by `FlashOverlay`.
+typealias Flash = PressFlash
 
-extension Flash {
+extension PressFlash {
     init(_ kind: TransportModel.Feedback.Kind) {
         switch kind {
         case .play: self.init(symbol: "play.fill", edge: .center)
         case .pause: self.init(symbol: "pause.fill", edge: .center)
         case .skipBack: self.init(symbol: "gobackward.10", edge: .leading)
         case .skipForward: self.init(symbol: "goforward.10", edge: .trailing)
-        }
-    }
-}
-
-/// One badge per side, fixed in place: it fades in and out, and another
-/// press on the same side bounces it (and counts up) instead of replacing
-/// it. (One badge moved between sides slid across the screen, and each press
-/// scaled a new one in over the old.)
-struct FlashView: View {
-    let flash: Flash?
-    private let scale: CGFloat = Platform.isTV ? 1 : 0.6
-
-    var body: some View {
-        ZStack {
-            ForEach([Flash.Edge.leading, .center, .trailing], id: \.self) { edge in
-                Group {
-                    if let flash, flash.edge == edge {
-                        badge(flash).transition(.scale(scale: 0.7).combined(with: .opacity))
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: alignment(edge))
-            }
-        }
-        .padding(.horizontal, Platform.isTV ? 220 : 48)
-        .frame(maxHeight: .infinity)
-        .animation(.spring(duration: 0.25), value: flash?.edge)
-        .allowsHitTesting(false)
-    }
-
-    private func badge(_ flash: Flash) -> some View {
-        VStack(spacing: 12 * scale) {
-            Image(systemName: flash.symbol)
-                .font(.system(size: (flash.edge == .center ? 64 : 48) * scale, weight: .semibold))
-                .symbolEffect(.bounce, value: flash.count)
-                .foregroundStyle(.white)
-                .frame(width: 150 * scale, height: 150 * scale)
-                .background(Color.black.opacity(0.55), in: .circle)
-                .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 2))
-            if flash.count > 1, flash.edge != .center {
-                Text("\(flash.edge == .leading ? "−" : "+")\(flash.count * 10) s")
-                    .font(.system(size: 28 * scale, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .contentTransition(.numericText())
-                    .shadow(color: .black.opacity(0.6), radius: 6)
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: flash.count)
-    }
-
-    private func alignment(_ edge: Flash.Edge) -> Alignment {
-        switch edge {
-        case .leading: .leading
-        case .center: .center
-        case .trailing: .trailing
         }
     }
 }
@@ -111,32 +51,18 @@ struct PlayerNotice: View {
         VStack {
             if let words {
                 Text(words)
-                    .font(Platform.isTV ? .callout : .subheadline)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, Platform.isTV ? 28 : 16)
-                    .padding(.vertical, Platform.isTV ? 14 : 9)
-                    .overVideoPanel(cornerRadius: Platform.isTV ? 24 : 16)
+                    .font(.detailText)
+                    .foregroundStyle(VideoInk.primary)
+                    .padding(.horizontal, Space.l)
+                    .padding(.vertical, Space.s)
+                    .overVideoPanel(cornerRadius: Radius.l)
                     .accessibilityIdentifier("player.notice")
                     .transition(.opacity)
             }
         }
-        .padding(.top, Platform.isTV ? 70 : 24)
+        .padding(.top, Space.xxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.easeInOut(duration: 0.25), value: words)
-        .allowsHitTesting(false)
-    }
-}
-
-/// Legibility gradient behind the controls (bottom-heavy; top for the title).
-struct ChromeScrim: View {
-    var body: some View {
-        LinearGradient(stops: [
-            .init(color: .black.opacity(0.55), location: 0),
-            .init(color: .clear, location: 0.22),
-            .init(color: .clear, location: 0.5),
-            .init(color: .black.opacity(0.85), location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-        .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 }
@@ -149,7 +75,6 @@ struct ChromeScrim: View {
 /// it takes focus: the remote acts on the video, and Up and Down open panels.
 struct CompassChrome: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.theme) private var theme
     let controller: PlayerController
     let engine: any PlayerEngine
     let scrubTime: Duration?
@@ -163,19 +88,14 @@ struct CompassChrome: View {
         let length = engine.duration ?? controller.item.runtime ?? .zero
         VStack(spacing: 0) {
             if full {
-                Hint(symbol: "chevron.up", title: "Audio & Subtitles", detail: subtitles)
+                ControlHint(symbol: "chevron.up", title: "Audio & Subtitles", detail: subtitles)
                     .accessibilityIdentifier("edge.up")
             }
             Spacer(minLength: 0)
             if let segment {
-                Text(segment)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 12)
-                    .background(theme.accent, in: .capsule)
+                PillFace(segment, size: .small, prominent: true, alwaysShowsTitle: true) { PillSymbol("forward.end.fill", size: .small) }
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.bottom, full ? 28 : 0)
+                    .padding(.bottom, full ? Space.l : 0)
                     .accessibilityIdentifier("edge.right")
             }
             if full {
@@ -189,14 +109,14 @@ struct CompassChrome: View {
                     Text(remaining(length))
                 }
                 .overlay {
-                    Hint(symbol: "chevron.down", title: "Info", detail: more)
+                    ControlHint(symbol: "chevron.down", title: "Info", detail: more)
                         .fixedSize()
                         .opacity(scrubTime == nil ? 1 : 0)
                         .accessibilityIdentifier("edge.down")
                 }
-                .font(.system(size: 30, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.68))
-                .padding(.top, 12)
+                .font(.detailText.weight(.medium).monospacedDigit())
+                .foregroundStyle(VideoInk.secondary)
+                .padding(.top, Space.s)
             }
         }
         .allowsHitTesting(false)
@@ -226,29 +146,8 @@ struct CompassChrome: View {
     }
 }
 
-/// A quiet word on what a press does: a small chevron the way to press, what
-/// it opens, and how it stands, set softly over the picture.
-private struct Hint: View {
-    let symbol: String
-    let title: String
-    var detail: String? = nil
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 22, weight: .bold)).opacity(0.7)
-            Text(title).fontWeight(.medium)
-            if let detail { Text(detail).opacity(0.6) }
-        }
-        .font(.system(size: 30))
-        .foregroundStyle(.white.opacity(0.75))
-        .shadow(color: .black.opacity(0.5), radius: 8)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(detail ?? "")
-    }
-}
-
-/// Progress, times, and — while scrubbing — a frame preview above the head.
+/// Progress, times, and — while scrubbing — a frame preview above the head
+/// (the kit's `ScrubBar`, in times).
 struct Timeline: View {
     let time: Duration
     let duration: Duration
@@ -258,98 +157,31 @@ struct Timeline: View {
     /// The times under the bar (the TV sets its own, with More between them).
     var showsTimes = true
     /// Touch and the pointer: drag along the bar, let go to seek there.
-    var seek: (Duration) -> Void = { _ in }
-    @State private var dragging: Duration?
-
-    private static let thumbSize = CGSize(width: 384 * Layout.pillScale, height: 216 * Layout.pillScale)
+    var seek: ((Duration) -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 14) {
-            GeometryReader { geo in
-                let width = geo.size.width
-                let shown = dragging ?? scrubTime
-                let played = fraction(time) * width
-                let head = fraction(shown ?? time) * width
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25))
-                    Capsule().fill(.white.opacity(shown == nil ? 1 : 0.45)).frame(width: max(8, played))
-                    if shown != nil {
-                        Capsule().fill(.white).frame(width: 4, height: 34).offset(x: head - 2)
-                    }
-                    if let shown, scrubTime != nil || !Platform.isTV {
-                        // Hung from its foot, clear of the bar.
-                        Color.clear.frame(width: 0, height: 0)
-                            .overlay(alignment: .bottom) { preview(shown).fixedSize() }
-                            .position(x: min(max(head, Self.thumbSize.width / 2), width - Self.thumbSize.width / 2), y: -34)
-                    }
-                }
-                .frame(height: shown == nil ? 8 : 12)
-                .frame(maxHeight: .infinity)
-                .animation(.easeOut(duration: 0.12), value: shown == nil)
-                .contentShape(.rect)
-                #if !os(tvOS)
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in dragging = at(g.location.x, width) }
-                        .onEnded { g in
-                            seek(at(g.location.x, width))
-                            dragging = nil
-                        }
-                )
-                #endif
-            }
-            .frame(height: 34)
+        VStack(spacing: Space.s) {
+            ScrubBar(played: fraction(time), head: scrubTime.map(fraction), preview: scrubThumb,
+                     label: { at($0).clockString }, seek: seek.map { seek in { seek(at($0)) } })
             if showsTimes {
                 HStack {
                     Text(time.clockString)
                     Spacer()
                     Text("−" + max(.zero, duration - time).clockString)
                 }
-                .font(.callout.monospacedDigit().weight(.medium))
-                .foregroundStyle(.white.opacity(0.85))
+                .font(.detailText.monospacedDigit().weight(.medium))
+                .foregroundStyle(VideoInk.secondary)
             }
         }
     }
 
-    private func preview(_ at: Duration) -> some View {
-        VStack(spacing: 10) {
-            ZStack {
-                Color.black.opacity(0.6)
-                if let scrubThumb {
-                    Image(decorative: scrubThumb, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                } else {
-                    ProgressView()
-                }
-            }
-            .frame(width: Self.thumbSize.width, height: Self.thumbSize.height)
-            .clipShape(.rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white, lineWidth: 3))
-            .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
-            Text(at.clockString)
-                .font(.headline.monospacedDigit())
-                .foregroundStyle(.black)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-                .background(.white, in: .capsule)
-        }
-        // A container of its own: an identifier on the bare stack was
-        // stamped on every piece of it.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("scrub.preview")
-    }
+    private func at(_ f: Double) -> Duration { .seconds(duration.seconds * min(1, max(0, f))) }
 
-    private func at(_ x: CGFloat, _ width: CGFloat) -> Duration {
-        .seconds(duration.seconds * Double(min(1, max(0, x / max(1, width)))))
-    }
-
-    private func fraction(_ t: Duration) -> CGFloat {
+    private func fraction(_ t: Duration) -> Double {
         guard duration > .zero else { return 0 }
-        return CGFloat(min(1, max(0, t.seconds / duration.seconds)))
+        return min(1, max(0, t.seconds / duration.seconds))
     }
 }
-
-/// A button with no system focus platter: the label draws its own focus
-/// state from `\.isFocused`.
 
 /// "Find Subtitles": searching, then what was found — the best first,
 /// called out only when it's a clear fit; the rest by how well they match.
@@ -363,37 +195,36 @@ struct FoundSubtitles: View {
         case .idle:
             EmptyView()
         case .searching:
-            HStack(spacing: 16) {
+            HStack(spacing: Space.s) {
                 ProgressView()
-                Text("Searching…").foregroundStyle(.white.opacity(0.75))
+                Text("Searching…").foregroundStyle(VideoInk.secondary)
             }
-            .padding(20)
+            .padding(Space.m)
             .focusable()
             .focused(focus, equals: .option("sub-searching"))
         case .failed(let message):
             Text(message)
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.75))
+                .font(.detailText)
+                .foregroundStyle(VideoInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(20)
+                .padding(Space.m)
                 .focusable()
                 .focused(focus, equals: .option("sub-failed"))
         case .results(let found):
             ScrollView {
-                VStack(spacing: 6) {
+                VStack(spacing: Space.xs) {
                     ForEach(Array(found.enumerated()), id: \.element.id) { i, sub in
-                        OptionRow(title: sub.name, detail: Self.detail(sub, best: i == 0), selected: controller.foundSubtitle?.id == sub.id,
-                                  id: "found-\(sub.id)", focus: focus, highlighted: i == 0 && Self.isClearFit(sub)) {
+                        Option(title: sub.name, detail: Self.detail(sub, best: i == 0), selected: controller.foundSubtitle?.id == sub.id,
+                               id: "found-\(sub.id)", focus: focus) {
                             Task { await controller.use(sub) }
                             close()
                         }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, Space.xs)
             }
             .tvScrollClipDisabled()
-            .frame(maxHeight: 560)
+            .frame(maxHeight: Size.panelList)
         }
     }
 
@@ -430,23 +261,22 @@ private struct FocusOnAppear: ViewModifier {
 /// Choosing one closes it; Left and Right go between the two. Find
 /// Subtitles searches the server, and what it finds takes the Subtitles
 /// column (Menu steps back to the list).
-struct LanguagesCard: View {
+struct LanguagesOverlay: View {
     let controller: PlayerController
     var focus: FocusState<PlayerView.PlayerFocus?>.Binding
     let close: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            column(controller.subtitleSearch == .idle ? "Subtitles" : "Found Subtitles") {
-                SubtitleOptions(controller: controller, focus: focus, close: close)
-            }
-            column("Audio") {
-                AudioOptions(controller: controller, focus: focus, close: close)
+        Panel {
+            HStack(alignment: .top, spacing: Space.xs) {
+                column(controller.subtitleSearch == .idle ? "Subtitles" : "Found Subtitles") {
+                    SubtitleOptions(controller: controller, focus: focus, close: close)
+                }
+                column("Audio") {
+                    AudioOptions(controller: controller, focus: focus, close: close)
+                }
             }
         }
-        .padding(.vertical, 24)
-        .padding(.horizontal, 10)
-        .overVideoPanel(cornerRadius: 34)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.spring(duration: 0.3), value: controller.subtitleSearch)
         .onChange(of: controller.subtitleSearch) { _, now in
@@ -466,15 +296,15 @@ struct LanguagesCard: View {
     }
 
     private func column<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.s) {
             Text(title)
-                .font(.headline)
-                .foregroundStyle(.white.opacity(0.6))
-                .padding(.horizontal, 26)
+                .font(.rowTitle)
+                .foregroundStyle(VideoInk.tertiary)
+                .padding(.horizontal, Space.m)
                 .contentTransition(.opacity)
             content()
         }
-        .frame(width: 620, alignment: .topLeading)
+        .frame(width: Size.panelColumn, alignment: .topLeading)
         .tvFocusSection()
     }
 
@@ -498,35 +328,39 @@ private struct SubtitleOptions: View {
 
     var body: some View {
         if controller.subtitleSearch == .idle {
-            let rows = controller.subtitleOptions.count + 2 + (controller.foundSubtitle == nil ? 0 : 1)
-            ScrollView {
-                VStack(spacing: 6) {
-                    OptionRow(title: "Off", detail: nil, selected: controller.selectedSubtitle == nil && controller.foundSubtitle == nil, id: "sub-off", focus: focus) {
-                        Task { await controller.selectSubtitle(nil) }
-                        close()
-                    }
-                    ForEach(controller.subtitleOptions, id: \.index) { stream in
-                        OptionRow(title: TrackNames.name(stream), detail: TrackNames.note(stream), selected: controller.selectedSubtitle == stream.index,
-                                  id: "sub-\(stream.index)", focus: focus) {
-                            Task { await controller.selectSubtitle(stream.index) }
-                            close()
-                        }
-                    }
-                    if let found = controller.foundSubtitle {
-                        OptionRow(title: found.name, detail: "\(found.confidenceText) match", selected: true, id: "sub-found", focus: focus) { close() }
-                    }
-                    OptionRow(title: "Find Subtitles…", detail: nil, selected: false, id: "sub-find", focus: focus, symbol: "magnifyingglass") {
-                        Task { await controller.findSubtitles() }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+            // As tall as its rows, up to a panel's list; past that it scrolls.
+            ViewThatFits(in: .vertical) {
+                options
+                ScrollView { options }
+                    .tvScrollClipDisabled()
             }
-            .tvScrollClipDisabled()
-            .frame(maxHeight: min(560, CGFloat(rows) * 84))
+            .frame(maxHeight: Size.panelList)
         } else {
             FoundSubtitles(controller: controller, focus: focus, close: close)
         }
+    }
+
+    private var options: some View {
+        VStack(spacing: Space.xs) {
+            Option(title: "Off", detail: nil, selected: controller.selectedSubtitle == nil && controller.foundSubtitle == nil, id: "sub-off", focus: focus) {
+                Task { await controller.selectSubtitle(nil) }
+                close()
+            }
+            ForEach(controller.subtitleOptions, id: \.index) { stream in
+                Option(title: TrackNames.name(stream), detail: TrackNames.note(stream), selected: controller.selectedSubtitle == stream.index,
+                       id: "sub-\(stream.index)", focus: focus) {
+                    Task { await controller.selectSubtitle(stream.index) }
+                    close()
+                }
+            }
+            if let found = controller.foundSubtitle {
+                Option(title: found.name, detail: "\(found.confidenceText) match", selected: true, id: "sub-found", focus: focus) { close() }
+            }
+            Option(title: "Find Subtitles…", detail: nil, selected: false, id: "sub-find", focus: focus, symbol: "magnifyingglass") {
+                Task { await controller.findSubtitles() }
+            }
+        }
+        .padding(.vertical, Space.xs)
     }
 }
 
@@ -537,15 +371,15 @@ private struct AudioOptions: View {
     let close: () -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Space.xs) {
             ForEach(controller.audioOptions) { track in
-                OptionRow(title: track.title, detail: track.detail, selected: controller.engine?.selectedAudioTrack == track.id, id: "audio-\(track.id)", focus: focus) {
+                Option(title: track.title, detail: track.detail, selected: controller.engine?.selectedAudioTrack == track.id, id: "audio-\(track.id)", focus: focus) {
                     Task { await controller.selectAudio(track.id) }
                     close()
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.vertical, Space.xs)
     }
 }
 
@@ -578,25 +412,23 @@ enum TrackNames {
 /// (Up Next, only when you have), and how it plays (Playback: the sleep
 /// timer, and Speakers when that's on). Focus on a tab shows it, as
 /// tabs do on the TV; Down goes into it, Up from the tabs closes. Opens on Info.
-struct MorePanel: View {
+/// A band along the foot of the screen, over the kit's band scrim.
+struct MoreOverlay: View {
     @Environment(AppModel.self) private var app
     let controller: PlayerController
     var focus: FocusState<PlayerView.PlayerFocus?>.Binding
     let close: () -> Void
     @State private var tab: MoreTab = .info
-    /// The tabs' content: Info's words without cutting them short, Up Next's
-    /// tiles, a few of Playback's rows (the rest scroll).
-    static let contentHeight: CGFloat = 300
 
     static func tabs(_ controller: PlayerController) -> [MoreTab] {
         MoreTab.allCases.filter { $0 != .upNext || !controller.chosenUpNext.isEmpty }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            HStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: Space.l) {
+            HStack(spacing: Space.s) {
                 ForEach(Self.tabs(controller)) { t in
-                    Button { focus.wrappedValue = into(t) } label: { TabFace(title: t.title, selected: tab == t) }
+                    Button { focus.wrappedValue = into(t) } label: { CapsuleLabel(t.title, selected: tab == t) }
                         .buttonStyle(BareButtonStyle())
                         .focused(focus, equals: .tab(t))
                         .tvMoveCommand { if $0 == .up { close() } }
@@ -610,31 +442,24 @@ struct MorePanel: View {
             // panel; what's longer (Playback's rows) scrolls inside it.
             Group {
                 switch tab {
-                case .info: ItemAbout(controller: controller).padding(.horizontal, 16)
-                case .upNext: UpNextRow(controller: controller, focus: focus, close: close)
+                case .info: ItemAbout(controller: controller).padding(.horizontal, Space.s)
+                case .upNext: upNext
                 case .playback:
                     ScrollView(.vertical) {
                         PlaybackOptions(controller: controller, focus: focus, close: close)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, Space.s)
                     }
                     .scrollIndicators(.hidden)
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: Self.contentHeight, alignment: .top)
+            .frame(height: Size.tabContent, alignment: .top)
             .transition(.opacity)
         }
-        .padding(.top, 40)
+        .padding(.top, Space.xl)
         // Pinned to the foot of the screen: the content in the title-safe
         // area, the dark under it running to the edges.
-        .background {
-            LinearGradient(stops: [.init(color: .black.opacity(0), location: 0),
-                                   .init(color: .black.opacity(0.8), location: 0.3),
-                                   .init(color: .black.opacity(0.88), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .padding(.top, -90)
-                .ignoresSafeArea(edges: [.horizontal, .bottom])
-        }
+        .background { VideoScrim(.band) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.easeInOut(duration: 0.2), value: tab)
         .onChange(of: focus.wrappedValue) { _, now in if case .tab(let t) = now { tab = t } }
@@ -657,93 +482,41 @@ struct MorePanel: View {
         }
     }
 
-    private struct TabFace: View {
-        let title: String
-        let selected: Bool
-        @Environment(\.isFocused) private var focused
-
-        var body: some View {
-            Text(title)
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(focused ? Color.black : selected ? .white : .white.opacity(0.65))
-                .padding(.horizontal, 34)
-                .padding(.vertical, 14)
-                .background(focused ? Color.white : selected ? Color.white.opacity(0.18) : .clear, in: .capsule)
-                .scaleEffect(focused ? 1.06 : 1)
-                .animation(.spring(duration: 0.22, bounce: 0.15), value: focused)
-        }
-    }
-}
-
-/// Up Next on the TV: what you've lined up after this one, across, each
-/// with when it would end; Select plays it now. (Adding is the phone app's.)
-private struct UpNextRow: View {
-    let controller: PlayerController
-    var focus: FocusState<PlayerView.PlayerFocus?>.Binding
-    let close: () -> Void
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
+    /// Up Next on the TV: what you've lined up after this one, across, each
+    /// with when it would end; Select plays it now. (Adding is the phone app's.)
+    @ViewBuilder private var upNext: some View {
         let list = controller.chosenUpNext
         // In the middle when they fit across (four do); more scroll.
         if list.count <= 4 {
-            tiles(list).frame(maxWidth: .infinity)
+            upNextTiles(list).frame(maxWidth: .infinity)
         } else {
-            ScrollView(.horizontal) { tiles(list) }
+            ScrollView(.horizontal) { upNextTiles(list) }
                 .tvScrollClipDisabled()
         }
     }
 
-    private func tiles(_ list: [BaseItem]) -> some View {
+    /// Each one's clean art (an episode's show's, not a still), the words on
+    /// the picture over a fade deep enough to read them.
+    private func upNextTiles(_ list: [BaseItem]) -> some View {
         let ends = controller.upNextEnds(list, now: app.queue.now)
-        return HStack(alignment: .top, spacing: 40) {
-                ForEach(Array(list.enumerated()), id: \.element.id) { i, next in
-                    let words = ItemAbout.nextLines(next, after: controller.item)
-                    let end = i < ends.count ? "ends \(ends[i].formatted(date: .omitted, time: .shortened))" : nil
-                    Button {
-                        app.play(next)
-                        close()
-                    } label: {
-                        Tile(item: next, title: words.title, detail: [words.detail, end].compactMap { $0 }.joined(separator: " · "))
-                    }
-                    .buttonStyle(BareButtonStyle())
-                    .focused(focus, equals: .option("next-\(next.id)"))
-                    .accessibilityIdentifier("option.next-\(next.id)")
+        return HStack(alignment: .top, spacing: Layout.cardSpacing) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, next in
+                let words = ItemAbout.nextLines(next, after: controller.item)
+                let end = i < ends.count ? "ends \(ends[i].formatted(date: .omitted, time: .shortened))" : nil
+                Button {
+                    app.play(next)
+                    close()
+                } label: {
+                    ArtTile(next, kind: .backdrop, width: Layout.landscapeWidth, title: words.title,
+                            detail: [words.detail, end].compactMap { $0 }.joined(separator: " · "))
                 }
+                .buttonStyle(BareButtonStyle())
+                .focused(focus, equals: .option("next-\(next.id)"))
+                .accessibilityIdentifier("option.next-\(next.id)")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 20)
-    }
-
-    /// Its clean art (an episode's show's, not a still), the words on the
-    /// picture over a fade deep enough to read them.
-    private struct Tile: View {
-        let item: BaseItem
-        let title: String
-        let detail: String
-        @Environment(\.isFocused) private var focused
-
-        var body: some View {
-            Artwork(item: item, kind: .backdrop, width: 400)
-                .frame(width: 400, height: 225)
-                .overlay {
-                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: .black.opacity(0.88), location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.system(size: 32, weight: .semibold)).lineLimit(1)
-                        Text(detail).font(.system(size: 24)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                    }
-                    .padding(18)
-                }
-                .clipShape(.rect(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white, lineWidth: focused ? 5 : 0))
-                .foregroundStyle(.white)
-                .scaleEffect(focused ? 1.06 : 1)
-                .shadowWhen(focused, color: .black.opacity(0.45), radius: 22, y: 10)
-                .animation(.spring(duration: 0.22, bounce: 0.15), value: focused)
         }
+        .padding(.horizontal, Space.s)
+        .padding(.vertical, Space.m)
     }
 }
 
@@ -766,152 +539,97 @@ private struct PlaybackOptions: View {
 
     var body: some View {
         let timer = app.sleepTimer
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: Space.m) {
             if app.settings.speakersButton || app.settings.allowRemote {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: Space.m) {
                     if app.settings.speakersButton {
                         // The system's own picker: it focuses and presents itself
                         // (a hidden one pressed from a button of ours didn't).
-                        HStack(spacing: 20) {
-                            SpeakerPickerButton(size: 66)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Speakers").font(.system(size: 34))
-                                Text("Choose where the sound plays").font(.system(size: 24)).foregroundStyle(.white.opacity(0.6))
+                        HStack(spacing: Space.m) {
+                            SpeakerPickerButton(size: Size.hitTarget)
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Speakers").font(.rowTitle.weight(.regular))
+                                Text("Choose where the sound plays").font(.smallText).foregroundStyle(VideoInk.secondary)
                             }
                         }
                     }
                     if app.settings.allowRemote {
                         // Not a button: where else this can be played from.
-                        HStack(spacing: 20) {
-                            Image(systemName: "iphone").font(.system(size: 40)).frame(width: 66)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Control this with your iPhone").font(.system(size: 34))
-                                Text("Open Bumper on an iPhone or iPad on this Wi-Fi").font(.system(size: 24)).foregroundStyle(.white.opacity(0.6))
+                        HStack(spacing: Space.m) {
+                            Image(systemName: "iphone").font(.symbol(Size.iconM, weight: .regular)).frame(width: Size.hitTarget)
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Control this with your iPhone").font(.rowTitle.weight(.regular))
+                                Text("Open Bumper on an iPhone or iPad on this Wi-Fi").font(.smallText).foregroundStyle(VideoInk.tertiary)
                             }
                         }
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(VideoInk.secondary)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("player.remoteHint")
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .frame(width: 620, alignment: .topLeading)
+                .padding(.horizontal, Space.m)
+                .padding(.vertical, Space.xs)
+                .frame(width: Size.panelColumn, alignment: .topLeading)
                 .tvFocusSection()
             }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Stop Playing")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 4)
-                OptionRow(title: "Off", detail: nil, selected: !timer.isActive, id: "sleep-off", focus: focus) {
+                    .font(.detailText.weight(.semibold))
+                    .foregroundStyle(VideoInk.tertiary)
+                    .padding(.horizontal, Space.m)
+                    .padding(.bottom, Space.xxs)
+                Option(title: "Off", detail: nil, selected: !timer.isActive, id: "sleep-off", focus: focus) {
                     timer.reset()
                     close()
                 }
                 ForEach(SleepTimer.presets, id: \.self) { minutes in
-                    OptionRow(title: SleepTimer.stopTitle(minutes), detail: nil, selected: timer.mode == .minutes(minutes), id: "sleep-\(minutes)", focus: focus,
-                              trailing: timer.mode == .minutes(minutes) ? timer.shortLabel.map { "Stops in \($0)" } : nil) {
+                    Option(title: SleepTimer.stopTitle(minutes), detail: nil, selected: timer.mode == .minutes(minutes), id: "sleep-\(minutes)", focus: focus,
+                           trailing: timer.mode == .minutes(minutes) ? timer.shortLabel.map { "Stops in \($0)" } : nil) {
                         timer.set(.minutes(minutes))
                         close()
                     }
                 }
-                OptionRow(title: SleepTimer.afterTitle(controller.item.kind), detail: nil,
-                          selected: timer.mode == .endOfItem, id: "sleep-end", focus: focus) {
+                Option(title: SleepTimer.afterTitle(controller.item.kind), detail: nil,
+                       selected: timer.mode == .endOfItem, id: "sleep-end", focus: focus) {
                     timer.set(.endOfItem)
                     close()
                 }
             }
-            .frame(width: 620, alignment: .topLeading)
+            .frame(width: Size.panelColumn, alignment: .topLeading)
             .tvFocusSection()
         }
-        .padding(.horizontal, 10)
     }
 }
 
-/// A row in a card: the choice, a quiet line under it when it says
-/// something, a check when it's the current one. Focused, it lifts — white,
-/// a little larger, with a shadow — and its neighbours stay put.
-private struct OptionRow: View {
+/// A choice in a panel over the video: the kit's row, with a check at its
+/// end when it's the current one (or a symbol that says what it does), and
+/// a state before that ("Stops in 12m"). Focused, it turns white.
+private struct Option: View {
     let title: String
     let detail: String?
     let selected: Bool
     let id: String
     var focus: FocusState<PlayerView.PlayerFocus?>.Binding
-    /// A clear best match: in the accent.
-    var highlighted = false
     var symbol: String? = nil
-    /// A state at the end of the row ("On", "Stops in 12m").
+    /// A state at the end of the row ("Stops in 12m").
     var trailing: String? = nil
-    /// The detail explains the row: shown only on it, not over the whole card.
-    var detailWhenFocused = false
-    /// A picture after the check.
-    var thumbnail: AnyView? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Face(title: title, detail: detail, selected: selected, highlighted: highlighted, symbol: symbol, trailing: trailing,
-                 detailWhenFocused: detailWhenFocused, thumbnail: thumbnail)
-        }
-            .buttonStyle(BareButtonStyle())
-            .focused(focus, equals: .option(id))
-            .accessibilityIdentifier("option.\(id)")
-            .accessibilityValue(trailing ?? (selected ? "selected" : ""))
-    }
-
-    private struct Face: View {
-        let title: String
-        let detail: String?
-        let selected: Bool
-        let highlighted: Bool
-        let symbol: String?
-        let trailing: String?
-        let detailWhenFocused: Bool
-        let thumbnail: AnyView?
-        @Environment(\.isFocused) private var focused
-        @Environment(\.theme) private var theme
-        /// A focus-only detail, changed in an animation: tvOS moves focus
-        /// outside any, and the row (and the rows below it) jumped open.
-        @State private var expanded = false
-        private var showsDetail: Bool { detail != nil && (!detailWhenFocused || expanded) }
-
-        var body: some View {
-            HStack(spacing: 16) {
-                Group {
-                    if let symbol { Image(systemName: symbol) } else { Image(systemName: "checkmark").opacity(selected ? 1 : 0) }
-                }
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(focused ? Color.black : selected || highlighted ? theme.accent : .white.opacity(0.8))
-                .frame(width: 30)
-                if let thumbnail { thumbnail }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 34, weight: selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
-                    if let detail, showsDetail {
-                        Text(detail).font(.system(size: 24, weight: highlighted ? .bold : .medium))
-                            .foregroundStyle(focused ? Color.black.opacity(0.6) : highlighted ? theme.accent : .white.opacity(0.55))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-                }
-                Spacer(minLength: 8)
-                if let trailing {
-                    Text(trailing).font(.system(size: 28, weight: .semibold).monospacedDigit()).opacity(0.7).contentTransition(.numericText())
+            KitRow(title, subtitle: detail, current: selected, style: .overVideo) {
+                HStack(spacing: Space.s) {
+                    if let trailing { Text(trailing).contentTransition(.numericText()) }
+                    Image(systemName: symbol ?? "checkmark")
+                        .font(.symbol(Size.iconS))
+                        .opacity(selected || symbol != nil ? 1 : 0)
                 }
             }
-            .foregroundStyle(focused ? .black : .white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, showsDetail ? 12 : 18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(focused ? Color.white : selected ? Color.white.opacity(0.07) : .clear, in: .rect(cornerRadius: 18, style: .continuous))
-            .shadowWhen(focused, color: .black.opacity(0.35), radius: 16, y: 6)
-            .animation(.spring(duration: 0.22, bounce: 0.15), value: focused)
-            .onChange(of: focused) { _, now in
-                guard detailWhenFocused else { return }
-                withAnimation(.spring(duration: 0.32, bounce: 0.12)) { expanded = now }
-            }
         }
+        .buttonStyle(BareButtonStyle())
+        .focused(focus, equals: .option(id))
+        .accessibilityIdentifier("option.\(id)")
+        .accessibilityValue(trailing ?? (selected ? "selected" : ""))
     }
 }
 
@@ -921,59 +639,50 @@ struct ItemAbout: View {
     let controller: PlayerController
     /// Its name over the overview (the split's panel already has it, by Close).
     var showsName = true
-    /// What's next (or who's in it) beside it; the watch page has Up Next for that.
+    /// What's next (or who's in it) beside it (the TV's More); the watch page has Up Next for that.
     var showsSide = true
     @Environment(AppModel.self) private var app
 
-    private var tv: Bool { Platform.isTV }
-    private var phone: Bool { Layout.device == .phone }
-    private var small: Font { tv ? .system(size: 27) : .footnote }
-
     var body: some View {
         let item = controller.item
-        let art: CGFloat = tv ? 300 : 120
-        let layout = phone ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
-                           : AnyLayout(HStackLayout(alignment: .top, spacing: tv ? 32 : 18))
-        layout {
-            HStack(alignment: .top, spacing: tv ? 28 : 14) {
+        HStack(alignment: .top, spacing: Space.l) {
+            HStack(alignment: .top, spacing: Space.m) {
                 // You're watching it: its own still, never hidden as a spoiler.
                 let kind: ArtworkKind = item.kind == .episode ? .still : .backdrop
-                Artwork(ArtworkSource.resolve(item, kind), kind: kind, width: art)
-                    .frame(width: art, height: art * 9 / 16)
-                    .clipShape(.rect(cornerRadius: tv ? 14 : 8))
-                VStack(alignment: .leading, spacing: tv ? 4 : 2) {
-                    Text(Self.facts(item)).font(small).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                Artwork(ArtworkSource.resolve(item, kind), kind: kind, width: Size.still)
+                    .frame(width: Size.still, height: Size.still * 9 / 16)
+                    .clipShape(.rect(cornerRadius: Radius.s))
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(Self.facts(item)).font(.smallText).foregroundStyle(VideoInk.tertiary).lineLimit(1)
                     if showsName {
-                        Text(item.name ?? "").font(tv ? .system(size: 34, weight: .semibold) : .subheadline.weight(.semibold)).lineLimit(2)
+                        Text(item.name ?? "").font(.detailText.weight(.semibold)).lineLimit(2)
                     }
                     if let overview = item.overview {                     // you're watching it: no spoiler
-                        Text(overview).font(small).foregroundStyle(.white.opacity(0.85)).lineLimit(tv ? 5 : 4)
+                        Text(overview).font(.smallText).foregroundStyle(VideoInk.secondary).lineLimit(5)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, tv ? 6 : 4)
+                            .padding(.top, Space.xs)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if showsSide, sleepStop != nil || controller.upNext != nil || Self.starring(item) != nil || Self.director(item) != nil {
                 side(item)
-                    .frame(width: phone || controller.upNext != nil && sleepStop == nil ? nil : (tv ? 400 : 240), alignment: .leading)
-                    .frame(maxHeight: phone ? nil : .infinity, alignment: .topLeading)   // the divider runs the band's height
-                    .padding(.leading, phone ? 0 : (tv ? 28 : 16))
-                    .overlay(alignment: .leading) {
-                        if !phone { Rectangle().fill(.white.opacity(0.14)).frame(width: 1) }
-                    }
+                    .frame(width: controller.upNext != nil && sleepStop == nil ? nil : Layout.landscapeWidth, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)   // the divider runs the band's height
+                    .padding(.leading, Space.l)
+                    .overlay(alignment: .leading) { Rectangle().fill(VideoInk.line).frame(width: Size.hairline) }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .foregroundStyle(.white)
+        .foregroundStyle(VideoInk.primary)
     }
 
     /// What comes after this one — unless the sleep timer stops it first —
     /// or, with nothing after it, who's in it.
     @ViewBuilder private func side(_ item: BaseItem) -> some View {
         if let stop = sleepStop {
-            HStack(alignment: .top, spacing: tv ? 14 : 8) {
-                Image(systemName: "moon.zzz").font(small.weight(.semibold))
+            HStack(alignment: .top, spacing: Space.s) {
+                Image(systemName: "moon.zzz").font(.smallText.weight(.semibold))
                 lines("Sleep Timer", stop, nil)
             }
         } else if let next = controller.upNext {
@@ -981,21 +690,7 @@ struct ItemAbout: View {
             // (the show's art for an unwatched episode, so no spoiler), its
             // name over the foot of it.
             let words = Self.nextLines(next, after: item)
-            let width: CGFloat = tv ? 300 : (phone ? 200 : 160)
-            Artwork(item: next, kind: .landscape, width: width)
-                .frame(width: width, height: width * 9 / 16)
-                .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Up Next").font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
-                        Text(words.title).font(small.weight(.semibold)).lineLimit(2)
-                        if let detail = words.detail { Text(detail).font(.caption2).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
-                    }
-                    .padding(tv ? 14 : 8)
-                }
-                .clipShape(.rect(cornerRadius: tv ? 14 : 8))
+            ArtTile(next, kind: .landscape, width: Size.still, kicker: "Up Next", title: words.title, detail: words.detail, scale: .compact)
         } else if let starring = Self.starring(item) {
             lines("Starring", starring, Self.director(item).map { "Directed by \($0)" })
         } else if let director = Self.director(item) {
@@ -1004,10 +699,10 @@ struct ItemAbout: View {
     }
 
     private func lines(_ label: String, _ title: String, _ detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(small).foregroundStyle(.white.opacity(0.6))
-            Text(title).font(small.weight(.semibold)).lineLimit(2)
-            if let detail { Text(detail).font(small).foregroundStyle(.white.opacity(0.6)).lineLimit(1) }
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(label).font(.smallText).foregroundStyle(VideoInk.tertiary)
+            Text(title).font(.smallText.weight(.semibold)).lineLimit(2)
+            if let detail { Text(detail).font(.smallText).foregroundStyle(VideoInk.tertiary).lineLimit(1) }
         }
     }
 

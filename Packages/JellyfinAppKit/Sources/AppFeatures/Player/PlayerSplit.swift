@@ -108,7 +108,7 @@ struct PictureFrame: ViewModifier {
 /// (always up; play, skip and the timeline are on the picture), then what
 /// it is and Up Next / About. Find Subtitles opens here rather than in a
 /// sheet over it.
-struct PlayerPanel: View {
+struct SplitWatchPage: View {
     let controller: PlayerController
     let engine: any PlayerEngine
     let close: () -> Void
@@ -127,16 +127,16 @@ struct PlayerPanel: View {
                     findingSubtitles = false
                     controller.subtitleSearch = .idle
                 }
-                .clipShape(.rect(cornerRadius: 20))
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                .clipShape(.rect(cornerRadius: Radius.xl))
+                .padding(.horizontal, Space.m)
+                .padding(.bottom, Space.s)
                 .transition(.opacity)
             } else {
                 WatchPanelContent(controller: controller, showsHeader: !sideBySide)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: findingSubtitles)
-        .foregroundStyle(.white)
+        .foregroundStyle(VideoInk.primary)
         .environment(\.colorScheme, .dark)
         // A container of its own: on the bare stack the identifier was
         // stamped on every control in it (Close, Pause… all "player.panel").

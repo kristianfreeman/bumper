@@ -77,17 +77,17 @@ struct PlayerView: View {
 
     private func layers(_ split: PlayerSplit) -> some View {
         ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+            VideoInk.backdrop.ignoresSafeArea()
             if let engine = controller?.engine {
                 VideoSurface(view: engine.videoView)
                     .modifier(split.picture)
                 if engine.pictureInPicture?.isActive == true {
                     // Floating, with the screen still here (you left the app and came back).
-                    VStack(spacing: 10) {
-                        Image(systemName: "pip").font(.system(size: 44, weight: .light))
-                        Text("Playing in Picture in Picture").font(.callout)
+                    VStack(spacing: Space.s) {
+                        Image(systemName: "pip").font(.symbol(Size.iconL, weight: .light))
+                        Text("Playing in Picture in Picture").font(.detailText)
                     }
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(VideoInk.tertiary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
                     .modifier(split.picture)
@@ -111,7 +111,7 @@ struct PlayerView: View {
                     .accessibilityIdentifier("player.head")
                     .allowsHitTesting(false)
             }
-            ChromeScrim()
+            VideoScrim(.controls)
                 .opacity(chromeVisible || openPanel != nil ? 1 : 0)
                 .modifier(split.picture)
             // The video's focus target (a sibling of the panels, so left/right
@@ -176,19 +176,19 @@ struct PlayerView: View {
                 }
                 // Below the picture (and the fold), or beside it: the menus
                 // and what's around it, always up.
-                PlayerPanel(controller: controller, engine: engine, close: { leavePlayer() }, poke: { showChrome() },
+                SplitWatchPage(controller: controller, engine: engine, close: { leavePlayer() }, poke: { showChrome() },
                             fullScreen: { splitChoice = false }, findingSubtitles: $findingSubtitles, sideBySide: split.isSideBySide)
                     .padding(.top, split.panelTop)
                     .padding(.leading, split.pictureWidth ?? 0)
                 if let width = split.pictureWidth, let height = split.pictureHeight {
                     // Side by side: what it is, under the picture.
                     WatchHeader(controller: controller)
-                        .padding(.horizontal, 28)
-                        .padding(.top, 18)
+                        .padding(.horizontal, Space.xl)
+                        .padding(.top, Space.l)
                         .frame(width: width, alignment: .topLeading)
                         .padding(.top, height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(VideoInk.primary)
                 }
             } else if chromeVisible, let controller, let engine = controller.engine {
                 TouchControls(controller: controller, engine: engine, close: { leavePlayer() }, poke: { showChrome() },
@@ -200,16 +200,16 @@ struct PlayerView: View {
             if let controller {
                 switch openPanel {
                 case .languages:
-                    LanguagesCard(controller: controller, focus: $focus, close: { closePanel() })
+                    LanguagesOverlay(controller: controller, focus: $focus, close: { closePanel() })
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 case .more:
-                    MorePanel(controller: controller, focus: $focus, close: { closePanel() })
+                    MoreOverlay(controller: controller, focus: $focus, close: { closePanel() })
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 case nil:
                     EmptyView()
                 }
             }
-            FlashView(flash: flash)
+            FlashOverlay(flash: flash)
                 .modifier(split.pictureArea)
             PlayerNotice(words: controller?.notice)
                 .modifier(split.pictureArea)
@@ -224,7 +224,7 @@ struct PlayerView: View {
             if app.showsPerformanceHUD, let engine = controller?.engine {
                 EngineStatsView(stats: engine.stats, format: engine.videoFormat)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(40)
+                    .padding(Space.xxl)
                     .allowsHitTesting(false)
             }
         }
@@ -338,10 +338,10 @@ struct PlayerView: View {
         if phase == nil || phase == .preparing || phase == .playing && controller?.isStarting == true {
             ZStack {
                 FocusBackdrop(request.item)
-                VStack(spacing: 30) {
+                VStack(spacing: Space.l) {
                     ProgressView().scaleEffect(1.6)
-                    VStack(spacing: Platform.isTV ? 12 : 6) {
-                        Text(request.item.name ?? "").font(.title3).foregroundStyle(theme.primaryText)
+                    VStack(spacing: Space.s) {
+                        Text(request.item.name ?? "").font(.headingText).foregroundStyle(theme.primaryText)
                         SlowStartNote(resumingAt: request.resumePoint)
                     }
                 }
@@ -360,15 +360,13 @@ struct PlayerView: View {
     @ViewBuilder
     private func skipButton(docked: Bool) -> some View {
         if let controller, let segment = controller.activeSegment, controller.endCard == nil {
-            Button {
+            Pill(label(for: segment), systemImage: "forward.end.fill", size: .small, prominent: true, alwaysShowsTitle: true) {
                 Task { await controller.skip(segment) }
-            } label: {
-                Label(label(for: segment), systemImage: "forward.end.fill").font(.headline).padding(.horizontal, 12)
             }
             .focused($focus, equals: .skip)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .padding(.horizontal, Platform.isTV ? 90 : Layout.horizontalMargin + 8)
-            .padding(.bottom, Platform.isTV ? (chromeVisible ? 300 : 90) : (chromeVisible ? (docked ? 64 : SubtitleOverlay.controlsHeight) : 16))
+            .padding(.horizontal, Layout.horizontalMargin)
+            .padding(.bottom, chromeVisible ? (docked ? Size.videoTimeline : Size.videoControls) : Space.l)
             .transition(.opacity)
         }
     }
@@ -486,7 +484,7 @@ private struct SlowStartNote: View {
     var body: some View {
         let message = SlowStart.message(resumingAt: resumingAt, after: waited)
         Text(message ?? " ")
-            .font(.callout.monospacedDigit())
+            .font(.detailText.monospacedDigit())
             .foregroundStyle(theme.secondaryText)
             .opacity(message == nil ? 0 : 1)
             .accessibilityHidden(message == nil)
@@ -615,7 +613,7 @@ struct SubtitleOverlay: View {
                 if Platform.isTV {
                     SubtitleText(cue, style: style, scale: scale, font: font)
                         .frame(maxWidth: geo.size.width * 0.8)
-                        .position(x: geo.size.width / 2, y: geo.size.height - (raised ? 300 : 110))
+                        .position(x: geo.size.width / 2, y: geo.size.height - (raised ? Size.videoControls : 110))
                         .accessibilityIdentifier("subtitle.text")
                 } else {
                     // On the picture, not the screen: in portrait the picture is
@@ -624,7 +622,7 @@ struct SubtitleOverlay: View {
                     // a phone), and clear of the controls when they're up.
                     let rect = Self.picture(in: geo.size, aspect: videoAspect)
                     let base = max(15, min(40, rect.height * 0.05))
-                    let bottom = min(rect.maxY - rect.height * 0.06, geo.size.height - (raised ? Self.controlsHeight : 20))
+                    let bottom = min(rect.maxY - rect.height * 0.06, geo.size.height - (raised ? Size.videoControls : 20))
                     SubtitleText(cue, style: style, scale: scale, font: font, baseSize: base)
                         .frame(maxWidth: rect.width * 0.88)
                         .frame(width: geo.size.width, height: max(0, bottom), alignment: .bottom)
@@ -640,9 +638,6 @@ struct SubtitleOverlay: View {
 }
 
 extension SubtitleOverlay {
-    /// The title and timeline at the bottom when the controls are up (off the TV).
-    static var controlsHeight: CGFloat { Layout.device == .phone ? 150 : 190 }
-
     /// Where an aspect-fitted picture sits in a space.
     static func picture(in size: CGSize, aspect: CGFloat?) -> CGRect {
         guard let aspect, aspect > 0, size.width > 0, size.height > 0 else { return CGRect(origin: .zero, size: size) }
@@ -659,23 +654,24 @@ struct EngineStatsView: View {
     let format: VideoFormatInfo?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("\(stats.engineName) · \(stats.method)").font(.caption.bold())
-            Text("Video: \(stats.video)").font(.caption2)
-            Text("Audio: \(stats.audio)").font(.caption2)
-            HStack(spacing: 20) {
-                if let mbps = stats.bitrateMbps { Text("\(mbps.formatted(.number.precision(.fractionLength(1)))) Mb/s") }
-                Text("buffer \(Int(stats.bufferedSeconds))s")
-                Text("dropped \(stats.droppedFrames)")
-                Text("stalls \(stats.stalls)")
-            }
-            .font(.caption2.monospacedDigit())
-            if !stats.notes.isEmpty {
-                Text("Why: " + stats.notes.joined(separator: "; ")).font(.caption2).foregroundStyle(.secondary)
+        Panel {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("\(stats.engineName) · \(stats.method)").font(.labelText.bold())
+                Text("Video: \(stats.video)").font(.fineText)
+                Text("Audio: \(stats.audio)").font(.fineText)
+                HStack(spacing: Space.l) {
+                    if let mbps = stats.bitrateMbps { Text("\(mbps.formatted(.number.precision(.fractionLength(1)))) Mb/s") }
+                    Text("buffer \(Int(stats.bufferedSeconds))s")
+                    Text("dropped \(stats.droppedFrames)")
+                    Text("stalls \(stats.stalls)")
+                }
+                .font(.fineText.monospacedDigit())
+                if !stats.notes.isEmpty {
+                    Text("Why: " + stats.notes.joined(separator: "; ")).font(.fineText).foregroundStyle(VideoInk.secondary)
+                }
             }
         }
-        .padding(20)
-        .overVideoPanel(cornerRadius: 16)
-        .frame(maxWidth: 900, alignment: .leading)
+        .foregroundStyle(VideoInk.primary)
+        .frame(maxWidth: Size.readable, alignment: .leading)
     }
 }
