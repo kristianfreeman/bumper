@@ -199,7 +199,7 @@ struct CollectionSection: View, Equatable {
             }
             .contextMenu { ItemContextMenu(item: arrival.episode ?? arrival.card) }
         } else if section.style == .landscape, lead == .none, item.kind == .playlist {
-            PlaylistCard(playlist: item, width: width)
+            Playlists.card(item, width: width)
         } else {
             // Continue Watching names the show; Next Up the show, and where
             // you are in it: "S2 · E4 · 23m".

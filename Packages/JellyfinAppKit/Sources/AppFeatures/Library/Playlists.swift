@@ -8,6 +8,11 @@ import SwiftUI
 /// The server's playlists: the video ones (music doesn't play here), each
 /// played through in its order.
 nonisolated enum Playlists {
+    /// A playlist on Home or the Playlists page: its art, name and how much is in it.
+    static func card(_ playlist: BaseItem, width: CGFloat) -> some View {
+        PlaylistOpener(playlist: playlist, width: width)
+    }
+
     static func list(library: String, client: JellyfinClient) async throws -> [BaseItem] {
         var q = ItemQuery(parentId: library, includeItemTypes: [.playlist], sortBy: ["SortName"], limit: 200)
         q.fields = ItemField.card + [.childCount]
@@ -54,17 +59,6 @@ nonisolated enum Playlists {
     }
 }
 
-/// A playlist's card: its art, its name, how many and how long.
-struct PlaylistCard: View {
-    let playlist: BaseItem
-    let width: CGFloat
-    @Environment(\.navigate) private var navigate
-
-    var body: some View {
-        LandscapeCard(playlist, width: width, caption: Playlists.caption(playlist)) { navigate(.item(playlist)) }
-    }
-}
-
 /// "View all" from Home's Playlists row (or a Playlists library opened
 /// anywhere): every video playlist.
 struct PlaylistsPage: View {
@@ -82,7 +76,7 @@ struct PlaylistsPage: View {
                 let cardWidth = Layout.cardWidth(width, columns: columns)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
                           alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
-                    ForEach(list ?? []) { PlaylistCard(playlist: $0, width: cardWidth) }
+                    ForEach(list ?? []) { Playlists.card($0, width: cardWidth) }
                 }
                 .tvFocusSection()
                 if list?.isEmpty == true {
@@ -169,5 +163,15 @@ struct PlaylistPage: View {
         guard list.indices.contains(index) else { return }
         TraceFile.write("playlist", "play \(playlist.name ?? playlist.id) from \(index + 1) of \(list.count)")
         app.play(list[index], resume: false, sequence: Array(list[(index + 1)...]))
+    }
+}
+
+/// Opens a playlist's page (the card itself is the kit's LandscapeCard).
+private struct PlaylistOpener: View {
+    let playlist: BaseItem
+    let width: CGFloat
+    @Environment(\.navigate) private var navigate
+    var body: some View {
+        LandscapeCard(playlist, width: width, caption: Playlists.caption(playlist)) { navigate(.item(playlist)) }
     }
 }
