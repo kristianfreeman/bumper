@@ -41,7 +41,11 @@ struct QueueSection: View {
                 LazyHStack(alignment: .top, spacing: Layout.cardSpacing) {
                     ForEach(store.timeline, id: \.entry.id) { slot in
                         LandscapeCard(slot.entry.item, width: width) { app.play(slot.entry.item) }
-                            .overlay(alignment: .topLeading) { TimeBadge(slot: slot).padding(12) }
+                            .overlay(alignment: .topLeading) {
+                                ArtTag(slot.entry.ambient ? "Suggested · \(QueueWords.time(slot))" : QueueWords.time(slot),
+                                       symbol: slot.entry.ambient ? "sparkles" : nil, warns: slot.overruns)
+                                    .padding(Space.s)
+                            }
                             .contextMenu { ItemContextMenu(item: slot.entry.item) }
                             .accessibilityIdentifier("card.queue.\(slot.entry.id)")
                             .reportsFocus(slot.entry.item, row: "queue")
@@ -65,7 +69,7 @@ struct QueueControls: View {
     @Environment(\.navigate) private var navigate
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: Space.s) {
             if let first = store.plan.entries.first {
                 Pill("Play Queue", systemImage: "play.fill", size: .small, prominent: true) { app.play(first.item) }
                     .accessibilityIdentifier("queue.play")
@@ -94,23 +98,6 @@ struct QueueControls: View {
     }
 }
 
-private struct TimeBadge: View {
-    let slot: QueuePlan.Slot
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if slot.entry.ambient { Image(systemName: "sparkles") }
-            Text(slot.entry.ambient ? "Suggested · \(QueueWords.time(slot))" : QueueWords.time(slot))
-        }
-        .font(.labelText.weight(.bold))
-        .foregroundStyle(slot.overruns ? .white : .black)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(slot.overruns ? Color.red.opacity(0.8) : Color.white.opacity(0.9), in: .capsule)
-    }
-}
-
 /// The plan, as a list you can reorder.
 struct QueuePage: View {
     @Environment(AppModel.self) private var app
@@ -119,57 +106,41 @@ struct QueuePage: View {
     var body: some View {
         let store = app.queue
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Queue").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    Text(QueueWords.summary(store)).font(.pageLede).foregroundStyle(theme.secondaryText)
-                    QueueControls(store: store, showsEdit: false).padding(.top, 10)
+            VStack(alignment: .leading, spacing: Space.xl) {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    PageHeader("Queue", lede: QueueWords.summary(store), size: .small)
+                    QueueControls(store: store, showsEdit: false).padding(.top, Space.s)
                 }
                 .tvFocusSection()
                 if store.isEmpty {
                     Text("Add things from any page with “Add to Queue” — or hold Select on a card.")
                         .font(.detailText).foregroundStyle(theme.secondaryText)
                 }
-                VStack(spacing: 14) {
+                VStack(spacing: Space.s) {
                     ForEach(store.timeline, id: \.entry.id) { slot in
-                        QueueRow(slot: slot, store: store)
+                        entry(slot, in: store)
                     }
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .padding(.vertical, Space.xl)
         }
         .background(theme.backgroundGradient.ignoresSafeArea())
         .hidesNavigationBar()
     }
 }
 
-private struct QueueRow: View {
-    let slot: QueuePlan.Slot
-    let store: QueueStore
-    @Environment(\.theme) private var theme
-
-    var body: some View {
+extension QueuePage {
+    /// One thing in the plan: when it starts, what it is, and moving it or taking it out.
+    private func entry(_ slot: QueuePlan.Slot, in store: QueueStore) -> some View {
         let item = slot.entry.item
-        HStack(spacing: 28) {
-            Text(QueueWords.time(slot)).font(.headline.monospacedDigit()).foregroundStyle(slot.overruns ? .red : theme.primaryText).frame(width: 150, alignment: .leading)
-            Artwork(item: item, kind: .landscape, width: 220)
-                .frame(width: 220, height: 124)
-                .clipShape(.rect(cornerRadius: 14))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.seriesName ?? item.name ?? "").font(.headline).foregroundStyle(theme.primaryText).lineLimit(1)
-                Text([item.seriesName != nil ? item.name : nil, "\(Int(QueuePlan.remaining(item) / 60)) min", slot.entry.ambient ? "suggested" : nil].compactMap { $0 }.joined(separator: " · "))
-                    .font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(1)
-            }
-            Spacer()
-            HStack(spacing: 14) {
-                Pill("Earlier", systemImage: "arrow.up", size: .small) { store.move(slot.entry.id, by: -1) }
-                Pill("Later", systemImage: "arrow.down", size: .small) { store.move(slot.entry.id, by: 1) }
-                Pill(slot.entry.ambient ? "Not Now" : "Remove", systemImage: "xmark", size: .small) { store.remove(slot.entry.id) }
-            }
+        return MediaRow(item.seriesName ?? item.name ?? "",
+                        subtitle: [item.seriesName != nil ? item.name : nil, "\(Int(QueuePlan.remaining(item) / 60)) min", slot.entry.ambient ? "suggested" : nil].compactMap { $0 }.joined(separator: " · "),
+                        time: QueueWords.time(slot), warns: slot.overruns, artwork: item) {
+            Pill("Earlier", systemImage: "arrow.up", size: .small) { store.move(slot.entry.id, by: -1) }
+            Pill("Later", systemImage: "arrow.down", size: .small) { store.move(slot.entry.id, by: 1) }
+            Pill(slot.entry.ambient ? "Not Now" : "Remove", systemImage: "xmark", size: .small) { store.remove(slot.entry.id) }
         }
-        .padding(18)
-        .background(theme.surface.opacity(0.6), in: .rect(cornerRadius: 22))
         .tvFocusSection()
     }
 }

@@ -93,20 +93,18 @@ struct MusicLibraryView: View {
         ZStack(alignment: .top) {
             TrackedBackdrop(tracker: tracker)
             CollectionList(sections: model.sections, firstCardFocus: $firstCardFocused) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .firstTextBaseline, spacing: 24) {
-                        Text(library.name ?? "Music").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(.white)
-                        Spacer()
-                        if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player) }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                        PageHeader(library.name ?? "Music", lede: model.lede)
+                        musicNowPlaying(app)
                     }
-                    if let lede = model.lede { Text(lede).font(.pageLede).foregroundStyle(.white.opacity(0.75)) }
                     if !model.sections.isEmpty {
                         Pill("Shuffle All", systemImage: "shuffle", size: .small, alwaysShowsTitle: true) { shuffleAll() }
                             .accessibilityIdentifier("music.shuffleAll")
-                            .padding(.top, 8)
+                            .padding(.top, Space.xs)
                     }
                 }
-                .padding(.top, 20)
+                .padding(.top, Space.m)
             }
         }
         .environment(\.focusTracker, tracker)
@@ -142,14 +140,11 @@ struct MusicGridPage: View {
     @State private var loading = false
 
     var body: some View {
-        let columns = Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
+        let columns = Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Layout.squareColumnsMax)
         let cardWidth = Layout.cardWidth(width, columns: columns)
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(grid.title).font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let total { Text("\(total.formatted()) \(grid.kind == .albums ? (total == 1 ? "album" : "albums") : (total == 1 ? "artist" : "artists")).").font(.pageLede).foregroundStyle(theme.secondaryText) }
-                }
+            VStack(alignment: .leading, spacing: Space.xl) {
+                PageHeader(grid.title, lede: total.map { "\($0.formatted()) \(grid.kind == .albums ? ($0 == 1 ? "album" : "albums") : ($0 == 1 ? "artist" : "artists"))." })
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
                           alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
                     ForEach(items) { item in
@@ -162,7 +157,7 @@ struct MusicGridPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, Platform.isTV ? 60 : 20)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .task { await loadMore() }
@@ -206,7 +201,7 @@ struct AlbumPage: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Platform.isTV ? 50 : 24) {
+            VStack(alignment: .leading, spacing: Space.xl) {
                 header
                 if let songs {
                     SongList(songs: songs, numbered: true, albumArtist: shown.albumArtist) { i in
@@ -220,12 +215,12 @@ struct AlbumPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, Platform.isTV ? 60 : 20)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
-            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player).padding(.trailing, Layout.horizontalMargin).padding(.top, 20) }
+            musicNowPlaying(app).padding(.trailing, Layout.horizontalMargin).padding(.top, Space.m)
         }
         .task {
             guard let client = app.session?.client else { return }
@@ -240,27 +235,21 @@ struct AlbumPage: View {
     }
 
     @ViewBuilder private var header: some View {
-        let cover = wide ? min(Platform.isTV ? 460 : 300, width * 0.32) : min(width * 0.72, 340)
-        let layout = wide ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Platform.isTV ? 60 : 32)) : AnyLayout(VStackLayout(alignment: .center, spacing: 20))
+        let cover = wide ? min(Size.cover, width * 0.32) : min(width * 0.72, Size.coverStacked)
+        let layout = wide ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Space.xl)) : AnyLayout(VStackLayout(alignment: .center, spacing: Space.l))
         layout {
-            Artwork(item: shown, kind: .poster, width: cover)
-                .frame(width: cover, height: cover)
-                .clipShape(.rect(cornerRadius: Platform.isTV ? 20 : 10))
-                .shadow(color: .black.opacity(0.4), radius: 24, y: 12)
-            VStack(alignment: wide ? .leading : .center, spacing: Platform.isTV ? 14 : 8) {
-                Text(shown.name ?? "").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
+            CoverArt(shown, size: cover)
+            VStack(alignment: wide ? .leading : .center, spacing: Space.s) {
+                Text(shown.name ?? "").font(.pageTitleSmall).foregroundStyle(theme.primaryText)
                     .lineLimit(3).multilineTextAlignment(wide ? .leading : .center)
                 if let artist = shown.albumArtist {
-                    Button {
+                    LinkText(artist) {
                         if let id = (shown.albumArtists ?? []).first?.id { navigate(.artist(BaseItem(id: id, name: artist, kind: .musicArtist))) }
-                    } label: {
-                        Text(artist).font(.title3.weight(.semibold)).foregroundStyle(theme.accent)
                     }
-                    .buttonStyle(.borderless)
                     .disabled(shown.albumArtists?.first?.id == nil)
                 }
                 if let line = factsLine { Text(line).font(.detailText).foregroundStyle(theme.secondaryText) }
-                HStack(spacing: Platform.isTV ? 24 : 12) {
+                HStack(spacing: Space.m) {
                     Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) {
                         if let songs { app.playMusic(songs, from: shown.name) }
                     }
@@ -279,7 +268,7 @@ struct AlbumPage: View {
                     .bareMenu()
                 }
                 .disabled(songs?.isEmpty ?? true)
-                .padding(.top, 8)
+                .padding(.top, Space.xs)
                 .tvFocusSection()
             }
             .frame(maxWidth: wide ? .infinity : nil, alignment: wide ? .leading : .center)
@@ -319,7 +308,7 @@ struct ArtistPage: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Platform.isTV ? 60 : 28) {
+            VStack(alignment: .leading, spacing: Space.xl) {
                 header
                 if !top.isEmpty {
                     VStack(alignment: .leading, spacing: RowHeader<EmptyView>.gap) {
@@ -330,7 +319,7 @@ struct ArtistPage: View {
                 if let albums {
                     VStack(alignment: .leading, spacing: RowHeader<EmptyView>.gap) {
                         RowHeader("Albums", subtitle: albums.isEmpty ? "None in your library." : "Newest first.")
-                        let columns = Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
+                        let columns = Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Layout.squareColumnsMax)
                         let cardWidth = Layout.cardWidth(width, columns: columns)
                         LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
                                   alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
@@ -346,12 +335,12 @@ struct ArtistPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, Platform.isTV ? 60 : 20)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
-            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player).padding(.trailing, Layout.horizontalMargin).padding(.top, 20) }
+            musicNowPlaying(app).padding(.trailing, Layout.horizontalMargin).padding(.top, Space.m)
         }
         .task {
             guard let client = app.session?.client else { return }
@@ -368,24 +357,20 @@ struct ArtistPage: View {
     }
 
     private var header: some View {
-        let size: CGFloat = Platform.isTV ? 260 : 140
-        return HStack(alignment: .center, spacing: Platform.isTV ? 50 : 20) {
-            Artwork(item: shown, kind: .poster, width: size)
-                .frame(width: size, height: size)
-                .clipShape(.circle)
-                .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
-            VStack(alignment: .leading, spacing: Platform.isTV ? 16 : 8) {
-                Text(shown.name ?? "").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText).lineLimit(2)
+        HStack(alignment: .center, spacing: Space.xl) {
+            CoverArt(shown, size: Size.portrait, shape: .circle)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text(shown.name ?? "").font(.pageTitle).foregroundStyle(theme.primaryText).lineLimit(2)
                 if let genres = shown.genres, !genres.isEmpty {
                     Text(genres.prefix(3).joined(separator: " · ")).font(.detailText).foregroundStyle(theme.secondaryText)
                 }
-                HStack(spacing: Platform.isTV ? 24 : 12) {
+                HStack(spacing: Space.m) {
                     Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { play(shuffled: false) }
                         .focused($playFocused)
                         .accessibilityIdentifier("artist.play")
                     Pill("Shuffle", systemImage: "shuffle", alwaysShowsTitle: true) { play(shuffled: true) }
                 }
-                .padding(.top, 6)
+                .padding(.top, Space.xs)
                 .tvFocusSection()
             }
         }
@@ -416,14 +401,14 @@ struct SongList: View {
 
     var body: some View {
         let discs = Set(songs.compactMap(\.parentIndexNumber)).count > 1
-        LazyVStack(alignment: .leading, spacing: Platform.isTV ? 6 : 0) {
+        LazyVStack(alignment: .leading, spacing: Space.xxs) {
             ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                 if numbered, discs, song.parentIndexNumber != (i > 0 ? songs[i - 1].parentIndexNumber : nil) {
-                    Text("Disc \(song.parentIndexNumber ?? 1)").font(.headline).foregroundStyle(theme.secondaryText)
-                        .padding(.top, i == 0 ? 0 : 20).padding(.bottom, 6).padding(.horizontal, Platform.isTV ? 20 : 4)
+                    Text("Disc \(song.parentIndexNumber ?? 1)").font(.rowTitle).foregroundStyle(theme.secondaryText)
+                        .padding(.top, i == 0 ? 0 : Space.l).padding(.bottom, Space.xs).padding(.horizontal, Space.m)
                 }
                 Button { play(i) } label: {
-                    SongRow(song: song, numbered: numbered, albumArtist: albumArtist, playing: app.music?.current?.id == song.id)
+                    SongList.row(song, numbered: numbered, albumArtist: albumArtist, playing: app.music?.current?.id == song.id)
                 }
                 .buttonStyle(BareButtonStyle())
                 .contextMenu { MusicContextMenu(item: song) }
@@ -432,55 +417,19 @@ struct SongList: View {
         }
         .tvFocusSection()
     }
-}
 
-struct SongRow: View {
-    let song: BaseItem
-    let numbered: Bool
-    let albumArtist: String?
-    let playing: Bool
-    @Environment(\.isFocused) private var focused
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        HStack(spacing: Platform.isTV ? 24 : 12) {
-            Group {
-                if playing {
-                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(focused ? .black : theme.accent)
-                } else if numbered {
-                    Text(song.indexNumber.map(String.init) ?? "–").monospacedDigit().foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-                } else {
-                    Artwork(item: song, kind: .poster, width: Platform.isTV ? 64 : 40)
-                        .frame(width: Platform.isTV ? 64 : 40, height: Platform.isTV ? 64 : 40)
-                        .clipShape(.rect(cornerRadius: 4))
-                }
+    /// A song: its number (an album) or its cover (anything else), or the
+    /// speaker while it plays; the artists where they're not the album's
+    /// (or the album, under a cover); a heart if it's a favourite; its length.
+    static func row(_ song: BaseItem, numbered: Bool, albumArtist: String?, playing: Bool) -> some View {
+        let lead: RowLead = playing ? .playing : numbered ? .number(song.indexNumber) : .artwork(song, .poster)
+        let subtitle: String? = if let artists = song.artistLine, artists != albumArtist { artists } else if !numbered { song.album } else { nil }
+        return KitRow(song.name ?? "", subtitle: subtitle, lead: lead, current: playing) {
+            HStack(spacing: Space.s) {
+                if song.isFavorite { Image(systemName: "heart.fill") }
+                Text(clock(song.seconds))
             }
-            .frame(width: numbered || playing ? (Platform.isTV ? 44 : 28) : (Platform.isTV ? 64 : 40))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.name ?? "").lineLimit(1).fontWeight(playing ? .semibold : .regular)
-                if let artists = song.artistLine, artists != albumArtist {
-                    Text(artists).font(.smallText).lineLimit(1).foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-                } else if !numbered, let album = song.album {
-                    Text(album).font(.smallText).lineLimit(1).foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-                }
-            }
-            Spacer(minLength: 12)
-            if song.isFavorite { Image(systemName: "heart.fill").font(.smallText).foregroundStyle(focused ? .black : theme.accent) }
-            Text(clock(song.seconds)).monospacedDigit().foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
         }
-        .font(.detailText)
-        .foregroundStyle(focused ? .black : theme.primaryText)
-        .padding(.horizontal, Platform.isTV ? 20 : 4)
-        .padding(.vertical, Platform.isTV ? 14 : 10)
-        .background {
-            if Platform.isTV { RoundedRectangle(cornerRadius: 14).fill(focused ? Color.white : Color.white.opacity(0.04)) }
-        }
-        .overlay(alignment: .bottom) {
-            if !Platform.isTV { Divider().opacity(0.5) }
-        }
-        .contentShape(.rect)
-        .scaleEffect(focused ? 1.015 : 1)
-        .animation(.spring(duration: 0.18), value: focused)
     }
 }
 
@@ -522,22 +471,13 @@ struct MusicContextMenu: View {
 
 // MARK: - Playing, while browsing
 
-/// The TV's way back to Now Playing from the music pages.
-struct MusicNowPlayingPill: View {
-    let player: MusicPlayer
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        Button { app.showsMusic = true } label: {
-            Label {
-                Text(player.current?.name ?? "Now Playing").lineLimit(1)
-            } icon: {
-                Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
-                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
-            }
-            .font(.detailText.weight(.semibold))
-        }
-        .accessibilityIdentifier("music.nowPlaying")
+/// The TV's way back to Now Playing from the music pages (elsewhere the mini
+/// player is under every page).
+@MainActor @ViewBuilder
+func musicNowPlaying(_ app: AppModel) -> some View {
+    if Platform.isTV, let player = app.music {
+        NowPlayingChip(player.current?.name ?? "Now Playing", isPlaying: player.isPlaying) { app.showsMusic = true }
+            .accessibilityIdentifier("music.nowPlaying")
     }
 }
 
@@ -545,52 +485,10 @@ struct MusicNowPlayingPill: View {
 struct MiniPlayer: View {
     let player: MusicPlayer
     @Environment(AppModel.self) private var app
-    @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button { app.showsMusic = true } label: {
-                HStack(spacing: 12) {
-                    if let song = player.current {
-                        Artwork(item: song, kind: .poster, width: 40)
-                            .frame(width: 36, height: 36)
-                            .clipShape(.rect(cornerRadius: 6))
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(player.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if let artist = player.current?.artistLine { Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("music.miniPlayer")
-            Button { player.togglePlayPause() } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-            Button { player.next() } label: {
-                Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 36)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Next")
-        }
-        .foregroundStyle(theme.primaryText)
-        .padding(.horizontal, 14)
-        .padding(.vertical, Platform.isMac ? 8 : 0)
-        .modifier(MiniPlayerBackground())
-    }
-}
-
-/// The Mac's bar has its own material; the iPhone's sits in the tab bar's accessory, which has one already.
-private struct MiniPlayerBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        #if os(macOS)
-        content.background(.bar).overlay(alignment: .top) { Divider() }
-        #else
-        content
-        #endif
+        PlayingBar(item: player.current, title: player.current?.name ?? "", subtitle: player.current?.artistLine, isPlaying: player.isPlaying,
+                   identifier: "music.miniPlayer",
+                   open: { app.showsMusic = true }, playPause: { player.togglePlayPause() }, next: { player.next() })
     }
 }

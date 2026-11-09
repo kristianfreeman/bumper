@@ -76,15 +76,12 @@ struct PlaylistsPage: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(library.name ?? "Playlists").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let list, !list.isEmpty { Text(Playlists.lede(list)).font(.pageLede).foregroundStyle(theme.secondaryText) }
-                }
+            VStack(alignment: .leading, spacing: Space.xl) {
+                PageHeader(library.name ?? "Playlists", lede: list.flatMap { $0.isEmpty ? nil : Playlists.lede($0) }, size: .small)
                 let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
                 let cardWidth = Layout.cardWidth(width, columns: columns)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
+                          alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
                     ForEach(list ?? []) { PlaylistCard(playlist: $0, width: cardWidth) }
                 }
                 .tvFocusSection()
@@ -93,7 +90,7 @@ struct PlaylistsPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())
@@ -119,12 +116,12 @@ struct PlaylistPage: View {
     var body: some View {
         let items = items ?? []
         ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(details?.name ?? playlist.name ?? "Playlist").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
+            VStack(alignment: .leading, spacing: Space.xl) {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    PageHeader(details?.name ?? playlist.name ?? "Playlist", lede: Playlists.lede(items: items), size: .small)
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("playlist.title")
-                    if let lede = Playlists.lede(items: items) { Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText) }
-                    HStack(spacing: Platform.isTV ? 24 : 12) {
+                    HStack(spacing: Space.m) {
                         Pill("Play", systemImage: "play.fill", size: .large, prominent: true, alwaysShowsTitle: true) { play(from: 0, in: items) }
                             .focused($playFocused)
                             .accessibilityIdentifier("playlist.play")
@@ -132,13 +129,12 @@ struct PlaylistPage: View {
                             .accessibilityIdentifier("playlist.shuffle")
                     }
                     .disabled(items.isEmpty)
-                    .padding(.top, 6)
                 }
                 .tvFocusSection()
                 let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
                 let cardWidth = Layout.cardWidth(width, columns: columns)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
+                          alignment: .leading, spacing: Layout.shelfSpacing + Space.xs) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                         LandscapeCard(item, width: cardWidth, kind: item.kind == .episode ? .still : .landscape, caption: Playlists.caption(item, at: i)) {
                             play(from: i, in: items)
@@ -153,7 +149,7 @@ struct PlaylistPage: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())

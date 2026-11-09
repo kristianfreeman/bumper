@@ -118,20 +118,28 @@ struct DownloadsView: View {
         let cardWidth = Layout.cardWidth(width, columns: columns)
         let grid = Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns)
         ScrollView {
-            VStack(alignment: .leading, spacing: 48) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Downloads").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    Text(DownloadWords.lede(films: films.count, episodes: shows.reduce(0) { $0 + $1.count }, used: store?.bytesUsed ?? 0, free: store?.freeBytes))
-                        .font(.pageLede).foregroundStyle(theme.secondaryText)
-                }
+            VStack(alignment: .leading, spacing: Space.xl) {
+                PageHeader("Downloads", lede: DownloadWords.lede(films: films.count, episodes: shows.reduce(0) { $0 + $1.count }, used: store?.bytesUsed ?? 0, free: store?.freeBytes),
+                           size: .small)
                 if all.isEmpty {
                     Text("Download a film or an episode from its page, and it plays from here with no connection.")
                         .font(.detailText).foregroundStyle(theme.secondaryText)
                 }
                 if !active.isEmpty {
                     section("Downloading", subtitle: active.count == 1 ? "One on its way." : "\(active.count) on their way, one at a time.") {
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(active) { DownloadRow(record: $0) }
+                        VStack(alignment: .leading, spacing: Space.s) {
+                            ForEach(active) { record in
+                                MediaRow(DownloadWords.title(record.item), subtitle: DownloadWords.status(record), progress: record.progress ?? 0) {
+                                    switch record.state {
+                                    case .paused, .failed:
+                                        Pill("Resume", systemImage: "arrow.down.circle", size: .small) { store?.resume(record.id) }
+                                    default:
+                                        Pill("Pause", systemImage: "pause", size: .small) { store?.pause(record.id) }
+                                    }
+                                    Pill("Remove", systemImage: "xmark", size: .small) { store?.remove([record.id]) }
+                                }
+                                .accessibilityIdentifier("downloads.active.\(record.id)")
+                            }
                         }
                     }
                 }
@@ -151,7 +159,7 @@ struct DownloadsView: View {
                         LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.shelfSpacing) {
                             ForEach(shows, id: \.first!.item.seriesId) { episodes in
                                 let first = episodes[0]
-                                ShowTile(record: first, count: episodes.count, bytes: episodes.reduce(0) { $0 + ($1.size ?? 0) }, width: cardWidth) {
+                                showCard(first, count: episodes.count, bytes: episodes.reduce(0) { $0 + ($1.size ?? 0) }, width: cardWidth) {
                                     navigate(.downloadedShow(first.item.seriesId!))
                                 }
                                 .contextMenu { Button("Remove All Episodes", systemImage: "trash", role: .destructive) { store?.removeSeries(first.item.seriesId!) } }
@@ -161,7 +169,7 @@ struct DownloadsView: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 40)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())
@@ -169,66 +177,21 @@ struct DownloadsView: View {
     }
 
     private func section<C: View>(_ title: String, subtitle: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.sectionTitle).foregroundStyle(theme.primaryText)
-                Text(subtitle).font(.detailText).foregroundStyle(theme.secondaryText)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            RowHeader(title, subtitle: subtitle)
             content()
         }
     }
-}
 
-/// A download on its way: title, progress, pause/resume, remove.
-private struct DownloadRow: View {
-    let record: DownloadRecord
-    @Environment(AppModel.self) private var app
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        let store = app.downloads
-        HStack(spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(DownloadWords.title(record.item)).font(.detailText.weight(.semibold)).foregroundStyle(theme.primaryText).lineLimit(1)
-                Text(DownloadWords.status(record)).font(.labelText).foregroundStyle(theme.secondaryText).lineLimit(1)
-                ProgressStrip(record.progress ?? 0).frame(maxWidth: 420)
-            }
-            Spacer(minLength: 12)
-            switch record.state {
-            case .paused, .failed:
-                Pill("Resume", systemImage: "arrow.down.circle", size: .small) { store?.resume(record.id) }
-            default:
-                Pill("Pause", systemImage: "pause", size: .small) { store?.pause(record.id) }
-            }
-            Pill("Remove", systemImage: "xmark", size: .small) { store?.remove([record.id]) }
-        }
-        .padding(16)
-        .background(theme.surface, in: .rect(cornerRadius: 18))
-        .accessibilityIdentifier("downloads.active.\(record.id)")
-    }
-}
-
-/// A show on the Downloads page: its art, how many episodes, how much space.
-private struct ShowTile: View {
-    let record: DownloadRecord
-    let count: Int
-    let bytes: Int64
-    let width: CGFloat
-    let action: () -> Void
-
-    var body: some View {
+    /// A show: its art, how many episodes, how much space.
+    private func showCard(_ record: DownloadRecord, count: Int, bytes: Int64, width: CGFloat, action: @escaping () -> Void) -> some View {
         var show = record.item
         show.id = record.item.seriesId ?? record.item.id
         show.name = record.item.seriesName ?? record.item.name
         show.kind = .series
         show.productionYear = nil
-        return LandscapeCard(show, width: width, kind: .landscape, action: action)
-            .overlay(alignment: .bottomLeading) {
-                Text("\(DownloadWords.count(count, "episode", "episodes")) · \(DownloadWords.bytes(bytes))")
-                    .font(.fineText).foregroundStyle(.secondary)
-                    .offset(y: 22)
-            }
-            .padding(.bottom, 22)
+        return LandscapeCard(show, width: width, kind: .landscape,
+                             caption: "\(DownloadWords.count(count, "episode", "episodes")) · \(DownloadWords.bytes(bytes))", action: action)
             .accessibilityIdentifier("downloads.show.\(show.id)")
     }
 }
@@ -250,24 +213,19 @@ struct DownloadedShowView: View {
         let cardWidth = Layout.cardWidth(width, columns: columns)
         let grid = Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns)
         ScrollView {
-            VStack(alignment: .leading, spacing: 44) {
+            VStack(alignment: .leading, spacing: Space.xl) {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(episodes.first?.item.seriesName ?? "Show").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                        Text("\(DownloadWords.count(episodes.count, "episode", "episodes")) on this device, \(DownloadWords.bytes(episodes.reduce(0) { $0 + ($1.size ?? 0) })).")
-                            .font(.pageLede).foregroundStyle(theme.secondaryText)
-                    }
-                    Spacer()
+                    PageHeader(episodes.first?.item.seriesName ?? "Show",
+                               lede: "\(DownloadWords.count(episodes.count, "episode", "episodes")) on this device, \(DownloadWords.bytes(episodes.reduce(0) { $0 + ($1.size ?? 0) })).",
+                               size: .small)
                     if !episodes.isEmpty {
                         Pill("Remove All", systemImage: "trash", size: .small, alwaysShowsTitle: true) { confirmRemoveAll = true }
                             .accessibilityIdentifier("downloads.removeShow")
                     }
                 }
                 ForEach(seasons, id: \.key) { season, eps in
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack {
-                            Text(season == 0 ? "Specials" : "Season \(season)").font(.sectionTitle).foregroundStyle(theme.primaryText)
-                            Spacer()
+                    VStack(alignment: .leading, spacing: 0) {
+                        RowHeader(season == 0 ? "Specials" : "Season \(season)") {
                             Pill("Remove Season", systemImage: "trash", size: .small) { store?.remove(eps.map(\.id)) }
                         }
                         LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.shelfSpacing) {
@@ -281,7 +239,7 @@ struct DownloadedShowView: View {
                 }
             }
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 40)
+            .padding(.vertical, Space.xl)
         }
         .tvScrollClipDisabled()
         .background(theme.backgroundGradient.ignoresSafeArea())
@@ -319,7 +277,8 @@ enum DownloadWords {
         switch Layout.device {
         case .phone: "iPhone"
         case .pad: "iPad"
-        default: Platform.isMac ? "Mac" : "device"
+        case .mac: "Mac"
+        case .tv: "device"
         }
     }
 
