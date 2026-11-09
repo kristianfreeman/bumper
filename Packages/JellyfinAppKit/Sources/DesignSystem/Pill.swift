@@ -172,6 +172,9 @@ public struct PillFace<Icon: View>: View {
             if shown == nil || was == now { shown = now; return }
             withAnimation(.spring(duration: 0.34, bounce: 0.16)) { shown = now }
         }
+        // One element (its title and detail): an identifier on a bare face
+        // (outside a Pill's button) names it once, not its icon and text apart.
+        .accessibilityElement(children: .combine)
     }
 
     private var foreground: Color {
