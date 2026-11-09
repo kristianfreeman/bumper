@@ -65,9 +65,10 @@ def scan():
 
 
 def unstoried():
-    stories = (KIT / "Kit/KitStories.swift").read_text()
+    # Stories live in KitStories.swift and in each area's kit file.
+    stories = "\n".join(p.read_text() for p in (KIT / "Kit").glob("*.swift"))
     names = set()
-    for p in KIT.glob("*.swift"):
+    for p in KIT.rglob("*.swift"):
         names.update(re.findall(r"^public struct (\w+)(?:<[^>]*>)?\s*:\s*View\b", p.read_text(), re.M))
     return sorted(n for n in names if not re.search(rf"\b{n}\b", stories))
 
