@@ -42,6 +42,8 @@ RULES = {
     "frame": (r"\.frame\((width|height|maxWidth|maxHeight|minWidth|minHeight):\s*\d", "a size in points: use a Layout size"),
     "button-style": (r"\.buttonStyle\(", "a button style: use a kit control (Pill, a card, a row)"),
     "platform": (r"#if\s+!?os\(|Platform\.is(TV|Mac|Phone|Pad)\b|Layout\.device\s*==", "a platform branch: the kit component takes the difference"),
+    "navigation": (r"\bNavigation(Link|Stack|SplitView)\b",
+                   "a navigation container or link: pages open through navigate(Route) (a stack inside the app's stack, or a link to a view, does nothing on iOS)"),
     "component": (r"^\s*(private |fileprivate )?struct \w+(Style|Row|Card|Pill|Button|Panel|Bar|Badge|Chip|Tile)\b",
                   "a component in a screen: move it into DesignSystem with a story"),
 }
@@ -68,6 +70,50 @@ def unstoried():
     for p in KIT.glob("*.swift"):
         names.update(re.findall(r"^public struct (\w+)(?:<[^>]*>)?\s*:\s*View\b", p.read_text(), re.M))
     return sorted(n for n in names if not re.search(rf"\b{n}\b", stories))
+
+
+def settings_routes():
+    """Every Settings page a screen links to must exist in a Release build.
+
+    An unknown name fell through to Settings itself, so a tap looked like it
+    worked; a page whose route was Debug-only did nothing on a phone."""
+    root = (SCREENS / "RootView.swift").read_text().splitlines()
+    explicit, prefixes, depth, inside = set(), set(), 0, False
+    for line in root:
+        if "case .settings(let page):" in line:
+            inside = True
+            continue
+        if not inside:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("#if DEBUG"):
+            depth += 1
+        elif stripped.startswith("#endif") and depth:
+            depth -= 1
+        elif stripped.startswith("default:"):
+            break
+        elif depth == 0:
+            explicit.update(re.findall(r'case "([^"]+)"', line))
+            prefixes.update(re.findall(r'hasPrefix\("([^"]+)"\)', line))
+    home = (SCREENS / "Settings/SettingsHome.swift").read_text()
+    sections = set(re.findall(r'section\("(\w+)"', home)) | set(re.findall(r'\.id\("(\w+)"\)', home)) | {"root"}
+    problems = []
+    for path in sorted(SCREENS.rglob("*.swift")):
+        depth = 0
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("#if DEBUG"):
+                depth += 1
+            elif stripped.startswith("#endif") and depth:
+                depth -= 1
+            if depth:
+                continue                      # a Debug-only link to a Debug-only page
+            for name in re.findall(r'\.settings\("([^"\\]*)', line):
+                ok = name in explicit or name in sections or any(name.startswith(p) for p in prefixes)
+                if not ok:
+                    problems.append(f"{path.relative_to(ROOT)}:{n}: links to Settings page \"{name}\", which a Release build doesn't have "
+                                    f"(a case in RootView's .settings switch outside #if DEBUG, or a Settings section id)")
+    return problems
 
 
 def main():
@@ -99,11 +145,12 @@ def main():
                 failures.append(f"{f}: {over} new {rule} — {RULES[rule][1]}")
                 failures += [f"    {f}:{n}  {text[:110]}" for n, text in hits[-min(over + 2, len(hits)):]]
         lower += sum(max(0, n - len(rules.get(r, []))) for r, n in allowed.items())
+    failures += settings_routes()
     new_unstoried = sorted(set(missing) - set(base.get("unstoried", [])))
     for name in new_unstoried:
         failures.append(f"DesignSystem: {name} has no story — add one to Kit/KitStories.swift")
     if failures:
-        print("kit: screens styled themselves (scripts/kit-lint.py; the rule is in its header)")
+        print("kit: a rule was broken (scripts/kit-lint.py; the rules are in its header)")
         print("\n".join(failures))
         sys.exit(1)
     total = sum(sum(c.values()) for c in counts.values())

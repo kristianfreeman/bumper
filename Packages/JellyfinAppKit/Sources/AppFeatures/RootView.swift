@@ -685,9 +685,10 @@ struct RoutedStack<Root: View>: View {
             switch page {
             case "themes": ThemesView()
             case "capabilities": CapabilitiesView()
+            case "kit": KitCatalogPage()
+            case let page where page.hasPrefix("kit/"): KitStoryView(id: String(page.dropFirst(4)))
             #if DEBUG
             case "budgets": BudgetsView()
-            case "kit": KitCatalogView()
             #endif
             // Everything else is a section of the one Settings page.
             default: SettingsView(start: page == "root" ? nil : page)
@@ -749,3 +750,9 @@ private struct SidebarHeader: ViewModifier {
     }
 }
 #endif
+
+/// Settings → Component Kit: a component opens as the app's own route.
+private struct KitCatalogPage: View {
+    @Environment(\.navigate) private var navigate
+    var body: some View { KitCatalogView { navigate(.settings("kit/\($0)")) } }
+}

@@ -37,11 +37,6 @@ extension OnScreen {
     /// `-kit`: the catalog lists the kit's components by group.
     @Suite("Kit catalog")
     struct KitCatalog {
-        @Test func theCatalogOpens() async throws {
-            let page = Screen(["-kit"]) { _ in RootView() }
-            try await page.wait(forText: "Pick a component")
-        }
-
         /// A component's page: live, its knobs, and its presets.
         @Test func aComponentShowsItsKnobsAndPresets() async throws {
             let pill = try #require(KitStory.all.first { $0.id == "pill" })

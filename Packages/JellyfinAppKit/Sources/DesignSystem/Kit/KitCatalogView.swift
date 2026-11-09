@@ -4,37 +4,35 @@ public import SwiftUI
 /// knobs to turn and its presets side by side. The same on the TV, iPhone,
 /// iPad and Mac, each at its own sizes.
 public struct KitCatalogView: View {
-    @State private var selection: String?
+    /// Inside the app, a component opens through the app's own navigation
+    /// (its stack holds only its routes: a link to a view there does
+    /// nothing). Left out (`-kit`, at the top), the catalog has its own stack.
+    let open: ((String) -> Void)?
+    @State private var path: [String] = []
     @State private var themeId = Theme.bumper.id
 
-    public init() {}
+    public init(open: ((String) -> Void)? = nil) { self.open = open }
 
     private var theme: Theme { Theme.all.first { $0.id == themeId } ?? .bumper }
 
     public var body: some View {
-        Group { navigation }
+        if open != nil {
+            list
+        } else {
+            NavigationStack(path: $path) {
+                list.navigationDestination(for: String.self) { KitStoryView(id: $0) }
+            }
             // The catalog's own chrome follows the theme being looked at.
             .preferredColorScheme(theme.colorScheme)
-            .environment(\.theme, theme)
+        }
     }
 
-    @ViewBuilder private var navigation: some View {
-        #if os(tvOS)
-        NavigationStack {
-            list
-                .navigationDestination(for: String.self) { id in page(id) }
-        }
-        #else
-        NavigationSplitView {
-            list
-        } detail: {
-            if let selection { page(selection) } else { ContentUnavailableView("Pick a component", systemImage: "square.grid.2x2") }
-        }
-        #endif
+    private func show(_ id: String) {
+        if let open { open(id) } else { path.append(id) }
     }
 
     private var list: some View {
-        List(selection: $selection) {
+        List {
             Section {
                 Picker("Theme", selection: $themeId) {
                     ForEach(Theme.all) { Text($0.name).tag($0.id) }
@@ -47,11 +45,10 @@ public struct KitCatalogView: View {
                 if !stories.isEmpty {
                     Section(group.rawValue) {
                         ForEach(stories) { story in
-                            #if os(tvOS)
-                            NavigationLink(story.name, value: story.id)
-                            #else
-                            Text(story.name).tag(story.id)
-                            #endif
+                            Button { show(story.id) } label: {
+                                LabeledContent(story.name) { Image(systemName: "chevron.forward").foregroundStyle(.tertiary) }
+                            }
+                            .accessibilityIdentifier("kit.\(story.id)")
                         }
                     }
                 }
@@ -59,11 +56,14 @@ public struct KitCatalogView: View {
         }
         .navigationTitle("Component Kit")
     }
+}
 
-    @ViewBuilder private func page(_ id: String) -> some View {
-        if let story = KitStory.all.first(where: { $0.id == id }) {
-            KitStoryPage(story: story, theme: theme).id("\(id)-\(themeId)")
-        }
+/// One component's page, by story id (what the app's route opens).
+public struct KitStoryView: View {
+    let id: String
+    public init(id: String) { self.id = id }
+    public var body: some View {
+        if let story = KitStory.all.first(where: { $0.id == id }) { KitStoryPage(story: story, theme: .bumper) }
     }
 }
 

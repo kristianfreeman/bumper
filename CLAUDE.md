@@ -38,6 +38,28 @@ the platform, or define its own rows, cards, pills or panels.
   `scripts/kit-gallery.sh` renders every preset on Mac, iPhone, iPad and TV
   into one page (`build/kit-gallery/index.html`).
 
+## Navigation
+
+- Pages open only through `navigate(Route)` onto the app's stack
+  (`RoutedStack`). No `NavigationLink`, and no `NavigationStack` or
+  `NavigationSplitView` in a screen (only a sheet's own root): a link to a
+  view, or a stack inside the app's stack, does nothing on iOS.
+- A page a Release build links to has its route outside `#if DEBUG`. An
+  unknown Settings page falls through to Settings itself and looks like it
+  worked. `scripts/kit-lint.py` checks both.
+- Every link to a page is in a tap-through test (`iPhoneUITests/
+  PhoneTapThroughTests.swift`): tap it, its own page opens (checked by
+  something only that page has), Back returns.
+
+## Done means checked where it runs
+
+- A change is checked on each platform it touches, on the build people run:
+  for iPhone/iPad UI, `CONFIG=Release scripts/test.sh phone` (Release, on the
+  simulator). Working on the Mac, or in a Debug build, isn't evidence for the
+  phone.
+- A new test is shown to fail on the bug it's for (put the bug back, run it,
+  see it fail) before it counts.
+
 ## Layout
 
 - Pages read their width from `@Environment(\.pageWidth)` (set around every
