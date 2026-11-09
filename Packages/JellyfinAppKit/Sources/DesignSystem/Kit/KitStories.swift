@@ -5,7 +5,7 @@ import SwiftUI
 /// isn't part of the kit (KitTests checks each public view has one).
 extension KitStory {
     public static var all: [KitStory] {
-        foundations + controls + cards + feedback + media + collections
+        foundations + controls + lists + cards + feedback + media + collections
     }
 
     // MARK: Foundations
@@ -21,7 +21,7 @@ extension KitStory {
             TypeScale(sample: v.string("sample"))
         },
         KitStory("foundations.spacing", group: .foundations, name: "Spacing & sizes",
-                 summary: "Margins, gaps and card widths for this device (Layout).") { _ in
+                 summary: "Space (gaps and padding), Radius (corners) and Size (fixed sizes), for this device. Screens name a step, never a number.") { _ in
             SpacingScale()
         },
     ] }
@@ -55,6 +55,87 @@ extension KitStory {
             Pill(v.string("title"), systemImage: v.string("icon"), detail: v.optional("detail"), size: PillSize(v.string("size")),
                  active: v.bool("active"), prominent: v.bool("prominent"), alwaysShowsTitle: v.bool("alwaysShowsTitle")) {}
                 .disabled(v.bool("disabled"))
+        },
+        KitStory("nowPlaying", group: .controls, name: "Now playing chip",
+                 summary: "Back to what's playing while you browse: music, an audiobook.",
+                 knobs: [.text("title", "Title", "The Old Pier"), .toggle("playing", "Playing", true), .focused],
+                 presets: [KitPreset("Playing"), KitPreset("Paused", ["playing": "false"]), KitPreset("Focused", ["focused": "true"])]) { v in
+            NowPlayingChip(v.string("title"), isPlaying: v.bool("playing")) {}
+        },
+        KitStory("symbolDisc", group: .controls, name: "Symbol disc",
+                 summary: "An SF Symbol in a circle: a server, an account action, an empty state.",
+                 knobs: [.choice("symbol", "Symbol", ["server.rack", "qrcode", "person.crop.circle", "wifi"]), .focused],
+                 presets: [KitPreset("Rest"), KitPreset("Focused", ["focused": "true"])]) { v in
+            SymbolDisc(v.string("symbol"))
+        },
+    ] }
+
+    // MARK: Lists, headers, panels
+
+    static var lists: [KitStory] { [
+        KitStory("row", group: .lists, name: "Row",
+                 summary: "One line of a list: a number, the speaker, a symbol or a picture; a title and a line under it; something at the end. Songs, chapters, settings, downloads, the player's options.",
+                 knobs: [
+                    .text("title", "Title", "Still Rising"),
+                    .text("subtitle", "Subtitle", "The Test Pattern"),
+                    .choice("lead", "Lead", ["number", "playing", "symbol", "artwork", "none"]),
+                    .choice("style", "Style", ["plain", "card", "overVideo"]),
+                    .text("trailing", "Trailing", "3:42"),
+                    .toggle("current", "Current"),
+                    .focused,
+                 ],
+                 presets: [
+                    KitPreset("Song"),
+                    KitPreset("Playing", ["lead": "playing", "current": "true"]),
+                    KitPreset("Focused", ["focused": "true"]),
+                    KitPreset("Setting", ["lead": "symbol", "title": "Sleep Timer", "subtitle": "Stops playback after a while.", "trailing": "Off", "style": "card"]),
+                    KitPreset("With art", ["lead": "artwork", "title": "The Lighthouse Keeper", "subtitle": "Coastline · S2 E5", "trailing": "47 min"]),
+                    KitPreset("Over video", ["style": "overVideo", "lead": "none", "title": "English", "subtitle": "Dolby Digital 5.1", "trailing": "✓"]),
+                 ],
+                 canvas: CGSize(width: 640, height: 0)) { v in
+            let lead: RowLead = switch v.string("lead") {
+            case "playing": .playing
+            case "symbol": .symbol("moon.zzz")
+            case "artwork": .artwork(KitSamples.episode(), .landscape)
+            case "none": .none
+            default: .number(2)
+            }
+            let style: KitRow<Text>.Style = switch v.string("style") {
+            case "card": .card
+            case "overVideo": .overVideo
+            default: .plain
+            }
+            KitRow(v.string("title"), subtitle: v.optional("subtitle"), lead: lead, current: v.bool("current"), style: style) {
+                Text(v.string("trailing"))
+            }
+            .background(style == .overVideo ? VideoInk.backdrop : .clear)
+        },
+        KitStory("header.page", group: .lists, name: "Page header",
+                 summary: "A page's title and the line under it.",
+                 knobs: [.text("title", "Title", "Movies"), .text("lede", "Lede", "600 films, 480 you haven't seen."), .choice("size", "Size", ["regular", "small"])],
+                 presets: [KitPreset("Regular"), KitPreset("Small", ["size": "small", "title": "Continuous", "lede": "3 songs · 6 min"]), KitPreset("No lede", ["lede": ""])],
+                 canvas: CGSize(width: 900, height: 0)) { v in
+            PageHeader(v.string("title"), lede: v.optional("lede"), size: v.string("size") == "small" ? .small : .regular)
+        },
+        KitStory("header.row", group: .lists, name: "Row header",
+                 summary: "A row's title on Home and in the libraries, with its line of copy when it has one.",
+                 knobs: [.text("title", "Title", "Continue Watching"), .text("subtitle", "Subtitle", "Pick up where you left off.")],
+                 presets: [KitPreset("With subtitle"), KitPreset("Title only", ["subtitle": ""])],
+                 canvas: CGSize(width: 900, height: 0)) { v in
+            RowHeader(v.string("title"), subtitle: v.optional("subtitle"))
+        },
+        KitStory("panel", group: .lists, name: "Panel",
+                 summary: "A panel over the video (glass; a dark fill on older TVs) or on a page, with its title.",
+                 knobs: [.text("title", "Title", "Audio"), .choice("style", "Style", ["overVideo", "page"])],
+                 presets: [KitPreset("Over video"), KitPreset("On a page", ["style": "page", "title": "Storage"])],
+                 canvas: CGSize(width: 640, height: 0)) { v in
+            let overVideo = v.string("style") == "overVideo"
+            Panel(v.optional("title"), style: overVideo ? .overVideo : .page) {
+                KitRow("English", subtitle: "Dolby Digital 5.1", current: true, style: overVideo ? .overVideo : .card)
+                KitRow("Japanese", subtitle: "AAC Stereo", style: overVideo ? .overVideo : .card)
+            }
+            .padding(Space.l)
+            .background(overVideo ? KitSamples.videoStill : nil)
         },
     ] }
 
@@ -174,7 +255,9 @@ private struct ThemeSwatches: View {
     var body: some View {
         let swatches: [(String, Color)] = [
             ("backgroundTop", theme.backgroundTop), ("backgroundBottom", theme.backgroundBottom), ("surface", theme.surface),
-            ("accent", theme.accent), ("primaryText", theme.primaryText), ("secondaryText", theme.secondaryText), ("progress", theme.progress),
+            ("accent", theme.accent), ("primaryText", theme.primaryText), ("secondaryText", theme.secondaryText), ("tertiaryText", theme.tertiaryText),
+            ("fill", theme.fill), ("fillStrong", theme.fillStrong), ("line", theme.line), ("progress", theme.progress), ("warning", theme.warning),
+            ("VideoInk.secondary", VideoInk.secondary), ("VideoInk.fill", VideoInk.fill), ("FocusInk.background", FocusInk.background),
         ]
         VStack(alignment: .leading, spacing: 12) {
             Text(theme.name).font(.sectionTitle).foregroundStyle(theme.primaryText)
@@ -200,8 +283,8 @@ private struct TypeScale: View {
 
     var body: some View {
         let styles: [(String, Font)] = [
-            ("pageTitle", .system(size: Layout.pageTitle, weight: .bold)), ("pageTitleSmall", .system(size: Layout.pageTitleSmall, weight: .bold)),
-            ("pageLede", .pageLede), ("sectionTitle", .sectionTitle), ("sectionSubtitle", .sectionSubtitle),
+            ("heroTitle", .heroTitle), ("pageTitle", .pageTitle), ("pageTitleSmall", .pageTitleSmall), ("displayText", .displayText),
+            ("pageLede", .pageLede), ("headingText", .headingText), ("rowTitle", .rowTitle), ("bodyText", .bodyText), ("sectionTitle", .sectionTitle), ("sectionSubtitle", .sectionSubtitle),
             ("detailText", .detailText), ("smallText", .smallText), ("labelText", .labelText), ("fineText", .fineText),
             ("cardTitle", .cardTitle), ("cardSubtitle", .cardSubtitle),
         ]
@@ -221,6 +304,11 @@ private struct SpacingScale: View {
 
     var body: some View {
         let sizes: [(String, CGFloat)] = [
+            ("Space.xxs", Space.xxs), ("Space.xs", Space.xs), ("Space.s", Space.s), ("Space.m", Space.m), ("Space.l", Space.l),
+            ("Space.xl", Space.xl), ("Space.xxl", Space.xxl), ("Space.xxxl", Space.xxxl),
+            ("Radius.xs", Radius.xs), ("Radius.s", Radius.s), ("Radius.m", Radius.m), ("Radius.l", Radius.l), ("Radius.xl", Radius.xl),
+            ("Size.hitTarget", Size.hitTarget), ("Size.thumb", Size.thumb), ("Size.lead", Size.lead), ("Size.avatar", Size.avatar),
+            ("Size.iconS", Size.iconS), ("Size.iconM", Size.iconM), ("Size.iconL", Size.iconL),
             ("horizontalMargin", Layout.horizontalMargin), ("cardSpacing", Layout.cardSpacing), ("shelfSpacing", Layout.shelfSpacing),
             ("castWidth", Layout.castWidth), ("posterWidth", Layout.posterWidth), ("squareWidth", Layout.squareWidth),
             ("landscapeWidth", Layout.landscapeWidth), ("pill.small", PillSize.small.diameter), ("pill.regular", PillSize.regular.diameter),

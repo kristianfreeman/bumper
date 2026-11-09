@@ -56,6 +56,7 @@ public struct KitStory: Identifiable {
 public enum KitGroup: String, CaseIterable, Sendable {
     case foundations = "Foundations"
     case controls = "Controls"
+    case lists = "Lists & panels"
     case cards = "Cards"
     case collections = "Collections"
     case media = "Media"

@@ -241,49 +241,6 @@ struct CollectionSection: View, Equatable {
     }
 }
 
-/// A row's title, and its line of copy when it has one: the one header for
-/// every row on Home and in the libraries. The gap to the cards is the same
-/// with a line or without, and on the TV it's wide enough for a focused
-/// card's lift, so the card never crowds the title.
-struct RowHeader<Trailing: View>: View {
-    let title: String
-    var subtitle: String?
-    /// The row's name for tests ("collection.resume"): on the words only,
-    /// so the controls beside them keep their own.
-    var identifier: String?
-    @ViewBuilder var trailing: () -> Trailing
-    @Environment(\.theme) private var theme
-
-    /// From the header's last line to the top of the cards.
-    static var gap: CGFloat { Platform.isTV ? 40 : 14 }
-
-    init(_ title: String, subtitle: String? = nil, identifier: String? = nil, @ViewBuilder trailing: @escaping () -> Trailing) {
-        self.title = title
-        self.subtitle = subtitle
-        self.identifier = identifier
-        self.trailing = trailing
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 20) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.sectionTitle).foregroundStyle(theme.primaryText)
-                if let subtitle {
-                    Text(subtitle).font(.sectionSubtitle).foregroundStyle(theme.secondaryText).lineLimit(2)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(identifier ?? "")
-            Spacer(minLength: 0)
-            trailing()
-        }
-        .padding(.bottom, Self.gap)
-    }
-}
-
-extension RowHeader where Trailing == EmptyView {
-    init(_ title: String, subtitle: String? = nil, identifier: String? = nil) { self.init(title, subtitle: subtitle, identifier: identifier) { EmptyView() } }
-}
 
 extension View {
     /// A row that scrolls sideways (Home, the libraries): inside the page's

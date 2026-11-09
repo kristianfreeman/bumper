@@ -1,5 +1,6 @@
 public import JellyfinAPI
 import Foundation
+public import SwiftUI
 
 /// Made-up items for stories: names, years and blurhashes (colour without a
 /// server, drawn at once, so the gallery's pictures need no network).
@@ -56,6 +57,11 @@ public enum KitSamples {
     }
 
     public static let person = Person(id: "kit-person", name: "Samantha Reyes", role: "Captain Ada Moore", type: "Actor")
+
+    /// A dark, blurred picture standing in for playing video behind a panel.
+    @MainActor public static var videoStill: some View {
+        Artwork(item: movie, kind: .backdrop, width: 640).overlay(VideoInk.scrim)
+    }
 
     public static let longName = "The Extraordinarily Long Title of a Film That Will Not Fit"
 }

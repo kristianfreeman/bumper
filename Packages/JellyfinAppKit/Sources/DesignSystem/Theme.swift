@@ -151,7 +151,7 @@ public enum Layout {
         #endif
     }()
 
-    private static func pick(tv: CGFloat, mac: CGFloat, pad: CGFloat, phone: CGFloat) -> CGFloat {
+    static func pick(tv: CGFloat, mac: CGFloat, pad: CGFloat, phone: CGFloat) -> CGFloat {
         switch device { case .tv: tv; case .mac: mac; case .pad: pad; case .phone: phone }
     }
 

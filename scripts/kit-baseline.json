@@ -7,7 +7,6 @@
    "platform": 1
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Audiobooks/AudiobookViews.swift": {
-   "button-style": 3,
    "color": 11,
    "component": 2,
    "font-size": 1,
@@ -44,16 +43,15 @@
    "platform": 1
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Detail/ItemDetailView.swift": {
-   "button-style": 3,
    "color": 2,
    "component": 2,
    "font-size": 1,
-   "frame": 2,
+   "frame": 3,
    "navigation": 1,
    "opacity": 5,
    "padding": 11,
    "platform": 11,
-   "spacing": 10,
+   "spacing": 8,
    "text-style": 5
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Detail/PersonPage.swift": {
@@ -73,15 +71,14 @@
    "spacing": 10
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Home/Collections.swift": {
-   "button-style": 1,
    "color": 2,
    "component": 2,
    "font-size": 1,
    "opacity": 4,
    "padding": 2,
-   "platform": 9,
+   "platform": 8,
    "radius": 2,
-   "spacing": 8
+   "spacing": 5
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Home/HomePick.swift": {
    "font-size": 1,
@@ -128,7 +125,7 @@
    "platform": 1
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Music/MusicNowPlaying.swift": {
-   "button-style": 4,
+   "button-style": 2,
    "color": 14,
    "component": 1,
    "frame": 3,
@@ -143,7 +140,7 @@
    "platform": 1
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Music/MusicViews.swift": {
-   "button-style": 6,
+   "button-style": 4,
    "color": 3,
    "component": 2,
    "font-size": 4,
@@ -156,7 +153,6 @@
    "text-style": 6
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Onboarding/OnboardingView.swift": {
-   "button-style": 2,
    "color": 3,
    "component": 3,
    "font-size": 3,
@@ -166,7 +162,7 @@
    "padding": 9,
    "platform": 6,
    "radius": 3,
-   "spacing": 14,
+   "spacing": 13,
    "text-style": 6
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Platform/HeldMoveGuard.swift": {
@@ -179,10 +175,10 @@
    "platform": 1
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Player/EndCardView.swift": {
-   "button-style": 2,
+   "button-style": 1,
    "color": 9,
    "font-size": 1,
-   "frame": 1,
+   "frame": 2,
    "opacity": 7,
    "padding": 4,
    "platform": 6,
@@ -190,16 +186,15 @@
    "text-style": 3
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Player/PlayerChrome.swift": {
-   "button-style": 3,
    "color": 39,
-   "component": 5,
+   "component": 4,
    "font-size": 19,
-   "frame": 12,
+   "frame": 11,
    "opacity": 41,
    "padding": 39,
    "platform": 11,
    "radius": 6,
-   "spacing": 27,
+   "spacing": 25,
    "text-style": 8
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Player/PlayerSplit.swift": {
@@ -207,15 +202,14 @@
    "component": 1,
    "padding": 2,
    "platform": 2,
-   "radius": 1,
-   "spacing": 1
+   "radius": 1
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Player/PlayerView.swift": {
    "color": 3,
    "font-size": 1,
-   "frame": 2,
+   "frame": 1,
    "opacity": 1,
-   "padding": 8,
+   "padding": 7,
    "platform": 12,
    "radius": 1,
    "spacing": 4,
@@ -239,7 +233,7 @@
    "opacity": 4,
    "padding": 4,
    "platform": 3,
-   "spacing": 7
+   "spacing": 6
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Player/UpNext.swift": {
    "component": 1
@@ -271,7 +265,6 @@
    "text-style": 4
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Queue/QueueViews.swift": {
-   "button-style": 1,
    "color": 1,
    "component": 2,
    "font-size": 1,
@@ -279,7 +272,7 @@
    "opacity": 2,
    "padding": 6,
    "radius": 2,
-   "spacing": 9,
+   "spacing": 8,
    "text-style": 2
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/RootView.swift": {
@@ -287,15 +280,16 @@
    "navigation": 1,
    "padding": 3,
    "platform": 13,
-   "spacing": 3,
+   "spacing": 2,
    "text-style": 3
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Search/SearchView.swift": {
+   "frame": 1,
    "padding": 1,
    "spacing": 3
   },
   "Packages/JellyfinAppKit/Sources/AppFeatures/Settings/SettingsHome.swift": {
-   "button-style": 3,
+   "button-style": 2,
    "color": 5,
    "component": 2,
    "font-size": 4,

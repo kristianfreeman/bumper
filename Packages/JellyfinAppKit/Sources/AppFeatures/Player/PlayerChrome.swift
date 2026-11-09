@@ -350,11 +350,6 @@ struct Timeline: View {
 
 /// A button with no system focus platter: the label draws its own focus
 /// state from `\.isFocused`.
-struct BareButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
-    }
-}
 
 /// "Find Subtitles": searching, then what was found — the best first,
 /// called out only when it's a clear fit; the rest by how well they match.
