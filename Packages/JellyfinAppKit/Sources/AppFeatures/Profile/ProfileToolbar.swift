@@ -33,7 +33,7 @@ struct ProfileToolbar: ToolbarContent {
         }
         ToolbarItem(placement: .automatic) {
             Button { app.pendingRoute = .profile } label: {
-                UserAvatar(size: 26).environment(app)
+                UserAvatar(size: Size.toolbarAvatar).environment(app)
             }
             .help(app.session?.account.userName ?? "Profile")
             .accessibilityIdentifier("profile.avatar")
@@ -53,7 +53,7 @@ struct ProfileToolbar: ToolbarContent {
     let app: AppModel
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) { CastButton() }
+        ToolbarItem(placement: .topBarTrailing) { CastControl() }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
@@ -70,7 +70,7 @@ struct ProfileToolbar: ToolbarContent {
                     Button("Switch User", systemImage: "person.2") { app.switchToNextAccount() }
                 }
             } label: {
-                UserAvatar(size: 32).environment(app)
+                UserAvatar(size: Size.toolbarAvatar).environment(app)
                     .accessibilityLabel(app.session?.account.userName ?? "Profile")
             }
             .accessibilityIdentifier("profile.avatar")

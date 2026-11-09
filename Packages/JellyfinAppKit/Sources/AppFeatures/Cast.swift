@@ -100,7 +100,7 @@ extension EnvironmentValues {
 /// The TV button: one tap connects (to the only TV there is; with several,
 /// pick one). Connected, it's lit, and opens a menu: the remote, or
 /// disconnect.
-struct CastButton: View {
+struct CastControl: View {
     @Environment(\.castLink) private var cast
     @Environment(\.castPanel) private var panel
     @State private var showsRemote = false
@@ -158,45 +158,27 @@ private struct RemoteSheet: View {
 /// Above the tabs whenever the TV is playing something (connected or not),
 /// or while connected: what's on, how far in, and play/pause. A tap opens
 /// the remote.
-struct CastBar: View {
+struct CastAccessory: View {
     let cast: CastLink
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @State private var showsRemote = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        AccessoryBar(progress: progress) {
             Button { showsRemote = true } label: {
-                HStack(spacing: 12) {
-                    thumbnail
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(cast.nowPlaying?.title ?? "Connected to \(cast.connectedTo ?? "Apple TV")")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            .contentTransition(.numericText())
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(.rect)
+                MediaLabel(cast.nowPlaying?.title ?? "Connected to \(cast.connectedTo ?? "Apple TV")", detail: detail,
+                           imageURL: cast.nowPlaying?.imageURL, symbol: "tv.fill")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BareButtonStyle())
             .accessibilityIdentifier("cast.bar")
+        } trailing: {
             if let playing = cast.nowPlaying {
-                Button { cast.playPause() } label: {
-                    Image(systemName: playing.paused ? "play.fill" : "pause.fill").font(.title3)
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 36, height: 36)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(playing.paused ? "Play on the TV" : "Pause the TV")
-                .accessibilityIdentifier("cast.playPause")
+                Button { cast.playPause() } label: { PlayPauseGlyph(paused: playing.paused) }
+                    .buttonStyle(BareButtonStyle())
+                    .accessibilityLabel(playing.paused ? "Play on the TV" : "Pause the TV")
+                    .accessibilityIdentifier("cast.playPause")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)                        // the text sits clear of the progress line
-        .frame(maxHeight: .infinity)                // the bar's full height: the line runs along its foot
-        .overlay(alignment: .bottom) { progress }
         .animation(.default, value: cast.nowPlaying?.paused)
         .sheet(isPresented: $showsRemote) { RemoteSheet() }
     }
@@ -211,29 +193,10 @@ struct CastBar: View {
         return parts.joined(separator: " · ")
     }
 
-    /// How far in, as a hairline along the bar's bottom edge.
-    @ViewBuilder private var progress: some View {
-        if let playing = cast.nowPlaying, playing.duration > 0 {
-            GeometryReader { geo in
-                Capsule().fill(.tint)
-                    .frame(width: geo.size.width * min(1, max(0, playing.position / playing.duration)), height: 2)
-                    .animation(.linear(duration: 0.5), value: playing.position)
-            }
-            .frame(height: 2)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 3)
-            .allowsHitTesting(false)
-        }
-    }
-
-    @ViewBuilder private var thumbnail: some View {
-        if let url = cast.nowPlaying?.imageURL {
-            AsyncImage(url: url) { $0.resizable().aspectRatio(16 / 9, contentMode: .fill) } placeholder: { Color.secondary.opacity(0.2) }
-                .frame(width: 48, height: 27)
-                .clipShape(.rect(cornerRadius: 5))
-        } else {
-            Image(systemName: "tv.fill").font(.body).foregroundStyle(.tint).frame(width: 48)
-        }
+    /// How far in, for the hairline along the bar's foot.
+    private var progress: Double? {
+        guard let playing = cast.nowPlaying, playing.duration > 0 else { return nil }
+        return playing.position / playing.duration
     }
 
     static func clock(_ seconds: Double) -> String { CastLink.clock(seconds) }
@@ -247,19 +210,8 @@ struct CastNoticeBanner: View {
     var body: some View {
         VStack {
             if let notice = cast.notice {
-                HStack(spacing: 12) {
-                    Image(systemName: notice.symbol).font(.title3).foregroundStyle(.tint)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(notice.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if let detail = notice.detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(maxWidth: 440)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.horizontal, 16)
+                NoticeBanner(notice.title, detail: notice.detail, symbol: notice.symbol)
+                .padding(.horizontal, Space.l)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .id(notice.id)
                 .accessibilityElement(children: .combine)
@@ -284,10 +236,10 @@ extension View {
             let shown = cast.enabled && (cast.isConnected || cast.nowPlaying != nil)
             Group {
                 if #available(iOS 26.1, *) {
-                    tabViewBottomAccessory(isEnabled: shown) { CastBar(cast: cast) }
+                    tabViewBottomAccessory(isEnabled: shown) { CastAccessory(cast: cast) }
                 } else if shown {
                     // iOS 26.0: an accessory always shows, so only while there's one.
-                    tabViewBottomAccessory { CastBar(cast: cast) }
+                    tabViewBottomAccessory { CastAccessory(cast: cast) }
                 } else {
                     self
                 }
