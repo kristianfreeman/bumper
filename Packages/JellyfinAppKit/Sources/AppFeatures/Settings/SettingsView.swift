@@ -22,45 +22,28 @@ func bitrateTitle(_ bits: Int?) -> String {
     bits.map { "\($0 / 1_000_000) Mbps" } ?? "Original"
 }
 
-/// A frame of "video" with a subtitle on it, drawn by the player's own
-/// renderer at TV scale.
-struct SubtitlePreview: View {
-    let style: SubtitleStyle
-    let scale: Double
-    var font: SubtitleFont = .system
-    var width: CGFloat = 640
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-                LinearGradient(colors: [Color(red: 0.95, green: 0.78, blue: 0.55), Color(red: 0.35, green: 0.55, blue: 0.75), Color(red: 0.1, green: 0.12, blue: 0.2)], startPoint: .topTrailing, endPoint: .bottomLeading)
-                Circle().fill(.white.opacity(0.85)).frame(width: width * 0.19).offset(x: width * 0.25, y: -width * 0.31)   // a bright "sun": the hard case
-                SubtitleText("I never said she stole\nmy money.", style: style, scale: scale, font: font)
-                    .scaleEffect(width / 1920 * 1.86)      // TV-scale text in a frame a fraction of the TV's width
-                    .padding(.bottom, width * 0.03)
-            }
-            .frame(width: width, height: width * 9 / 16)
-            .clipShape(.rect(cornerRadius: 24))
-            .animation(.easeOut(duration: 0.15), value: style)
-            .animation(.easeOut(duration: 0.15), value: scale)
-            .animation(.easeOut(duration: 0.15), value: font)
-    }
-}
-
 struct ThemesView: View {
     @Environment(ThemeStore.self) private var store
     @Environment(\.theme) private var current
+    @Environment(\.pageWidth) private var width
+
+    /// Every theme of a family on one row where it fits (six on the TV).
+    private var columns: [GridItem] {
+        let fit = Int((width + Space.l) / (ThemeCard.width + Space.l))
+        return Array(repeating: GridItem(.fixed(ThemeCard.width), spacing: Space.l), count: max(1, min(6, fit)))
+    }
 
     var body: some View {
         @Bindable var store = store
         ScrollView {
-            VStack(alignment: .leading, spacing: 50) {
-                Text("Themes").font(.title2.bold())
+            VStack(alignment: .leading, spacing: Space.xl) {
+                PageHeader("Themes")
                 if !store.isUnlocked {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Unlock Every Theme").font(.title3.bold())
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        Text("Unlock Every Theme").font(.sectionTitle)
                         Text("Every theme and accent colour, for a one-time price.")
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 30) {
+                        HStack(spacing: Space.l) {
                             Button {
                                 Task { await store.purchase() }
                             } label: {
@@ -71,69 +54,31 @@ struct ThemesView: View {
                         }
                     }
                 }
-                // Grid by family: six per family, one row each (6 × 240 + 5 × 32 = 1600 pt).
                 ForEach(Theme.families, id: \.name) { family in
-                    VStack(alignment: .leading, spacing: 20) {
-                        Text(family.name).font(.title3.bold())
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(240), spacing: 32), count: 6), alignment: .leading, spacing: 40) {
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        Text(family.name).font(.sectionTitle)
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: Layout.cardSpacing) {
                             ForEach(family.themes) { theme in
-                                Button { store.select(theme) } label: {
-                                    ThemePreview(theme: theme, selected: theme.id == current.id, locked: theme.isPremium && !store.isUnlocked)
-                                }
-                                .buttonStyle(.borderless)
+                                ThemeCard(theme, selected: theme.id == current.id, locked: theme.isPremium && !store.isUnlocked) { store.select(theme) }
                             }
                         }
                     }
                     .tvFocusSection()
                 }
                 if store.isUnlocked {
-                    Text("Accent Colour").font(.headline)
-                    HStack(spacing: 24) {
+                    Text("Accent Colour").font(.rowTitle)
+                    HStack(spacing: Space.m) {
                         Button("Theme Default") { store.customAccentIndex = nil }
                         ForEach(Theme.accentPalette.indices, id: \.self) { i in
-                            Button { store.customAccentIndex = i } label: {
-                                Circle().fill(Theme.accentPalette[i]).frame(width: 50, height: 50)
-                                    .overlay(Circle().stroke(.white, lineWidth: store.customAccentIndex == i ? 4 : 0))
-                            }
-                            .buttonStyle(.borderless)
+                            AccentSwatch(Theme.accentPalette[i], selected: store.customAccentIndex == i) { store.customAccentIndex = i }
                         }
                     }
                 }
             }
-            .padding(80)
+            .padding(.horizontal, Layout.horizontalMargin)
+            .padding(.vertical, Space.xxl)
         }
         .hidesNavigationBar()
-    }
-}
-
-struct ThemePreview: View {
-    let theme: Theme
-    let selected: Bool
-    let locked: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ZStack(alignment: .bottomLeading) {
-                theme.backgroundGradient
-                HStack(spacing: 9) {
-                    ForEach(0..<4, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: theme.cardCornerRadius / 2)
-                            .fill(i == 0 ? theme.accent : theme.surface)
-                            .frame(width: 38, height: 57)
-                    }
-                }
-                .padding(16)
-            }
-            .frame(width: 240, height: 135)
-            .clipShape(.rect(cornerRadius: 18))
-            .overlay(alignment: .topTrailing) {
-                Image(systemName: locked ? "lock.fill" : selected ? "checkmark.circle.fill" : "")
-                    .font(.title3).padding(16).foregroundStyle(.white)
-            }
-            .cardHighlight()
-            Text(theme.name).font(.detailText.weight(.semibold)).lineLimit(1)
-            Text(theme.tagline).font(.fineText).foregroundStyle(.secondary).lineLimit(1)
-        }
     }
 }
 
