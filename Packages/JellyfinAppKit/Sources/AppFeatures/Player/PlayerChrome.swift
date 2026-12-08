@@ -375,6 +375,16 @@ struct FoundSubtitles: View {
             .padding(20)
             .focusable()
             .focused(focus, equals: .option("sub-searching"))
+        case .adding(let name):
+            // The server fetching it and adding it to the item: stays up until
+            // it's on (then the card closes), or says why not.
+            HStack(spacing: 16) {
+                ProgressView()
+                Text("Adding \u{201C}\(name)\u{201D}…").foregroundStyle(.white.opacity(0.75)).lineLimit(2)
+            }
+            .padding(20)
+            .focusable()
+            .focused(focus, equals: .option("sub-adding"))
         case .failed(let message):
             Text(message)
                 .font(.callout)
@@ -389,8 +399,7 @@ struct FoundSubtitles: View {
                     ForEach(Array(found.enumerated()), id: \.element.id) { i, sub in
                         OptionRow(title: sub.name, detail: Self.detail(sub, best: i == 0), selected: controller.foundSubtitle?.id == sub.id,
                                   id: "found-\(sub.id)", focus: focus, highlighted: i == 0 && Self.isClearFit(sub)) {
-                            Task { await controller.use(sub) }
-                            close()
+                            Task { if await controller.use(sub) { close() } }
                         }
                     }
                 }
@@ -488,6 +497,7 @@ struct LanguagesCard: View {
         switch controller.subtitleSearch {
         case .results(let found): .option(found.first.map { "found-\($0.id)" } ?? "sub-find")
         case .searching: .option("sub-searching")
+        case .adding: .option("sub-adding")
         case .failed: .option("sub-failed")
         case .idle: .option(controller.foundSubtitle != nil ? "sub-found" : controller.selectedSubtitle.map { "sub-\($0)" } ?? "sub-off")
         }

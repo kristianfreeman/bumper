@@ -771,7 +771,13 @@ final class PlayerController {
             Self.log.info("Subtitles on by default: \(title, privacy: .public)")
             TraceFile.write("subtitles", "\(why): on, \(title) (of \(have))")
             await selectSubtitle(chosen, remember: false)
-            TraceFile.write("subtitles", "now: \(subtitleStatus)")
+            // VLCKit takes a moment to switch (a sidecar file later still):
+            // what it says straight away is "off" either way.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self else { return }
+                TraceFile.write("subtitles", "now: \(self.subtitleStatus)")
+            }
         } else {
             TraceFile.write("subtitles", "\(why): off (of \(have))")
         }

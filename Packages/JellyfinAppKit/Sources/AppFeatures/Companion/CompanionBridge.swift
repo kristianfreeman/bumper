@@ -112,6 +112,7 @@ final class CompanionBridge {
         p.subtitleSearch = switch player.subtitleSearch {
         case .idle: nil
         case .searching: .searching
+        case .adding: .searching          // older remotes know no "adding": still working
         case .results(let found):
             .results(found.enumerated().map { i, sub in CompanionFoundSubtitle(id: sub.id, name: sub.name, detail: FoundSubtitles.detail(sub, best: i == 0)) })
         case .failed(let message): .failed(message)

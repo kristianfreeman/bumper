@@ -575,6 +575,38 @@ extension JellyfinClient {
         let id = subtitleId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? subtitleId
         try await send(Request<Void>(.post, "/Items/\(itemId)/RemoteSearch/Subtitles/\(id)"))
     }
+
+    /// The server's activity log, newest first (admins only: others get
+    /// `forbidden`). Where Jellyfin says why a subtitle download failed —
+    /// the download itself answers 204 whatever happened.
+    public func recentActivity(limit: Int = 20) async throws -> [ServerActivity] {
+        let data = try await send(Request<Data>(.get, "/System/ActivityLog/Entries",
+                                                query: [.init(name: "startIndex", value: "0"), .init(name: "limit", value: String(limit))]) { data, _ in data })
+        let items = ((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["Items"] as? [[String: Any]]) ?? []
+        return items.compactMap { e in
+            guard let id = (e["Id"] as? NSNumber)?.int64Value else { return nil }
+            return ServerActivity(id: id, type: e["Type"] as? String ?? "", itemId: e["ItemId"] as? String,
+                                  name: e["Name"] as? String ?? "", overview: e["ShortOverview"] as? String)
+        }
+    }
+}
+
+public struct ServerActivity: Sendable, Hashable {
+    public let id: Int64
+    public let type: String
+    public let itemId: String?
+    public let name: String
+    public let overview: String?
+
+    public init(id: Int64, type: String, itemId: String?, name: String, overview: String?) {
+        self.id = id; self.type = type; self.itemId = itemId; self.name = name; self.overview = overview
+    }
+
+    /// Jellyfin writes item ids without dashes here.
+    public func isAbout(item: String) -> Bool {
+        guard let itemId else { return false }
+        return itemId.replacingOccurrences(of: "-", with: "").lowercased() == item.replacingOccurrences(of: "-", with: "").lowercased()
+    }
 }
 
 // MARK: - Display preferences (Bumper's own synced state)

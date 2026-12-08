@@ -245,13 +245,19 @@ struct FindSubtitlesSheet: View {
                         Text("Searching…").foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .adding(let name):
+                    VStack(spacing: 14) {
+                        ProgressView()
+                        Text("Adding \u{201C}\(name)\u{201D}…").foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .failed(let message):
                     ContentUnavailableView("No Subtitles", systemImage: "captions.bubble", description: Text(message))
                 case .results(let found):
                     List(Array(found.enumerated()), id: \.element.id) { i, sub in
                         Button {
-                            Task { await controller.use(sub) }
-                            done()
+                            Task { if await controller.use(sub) { done() } }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
