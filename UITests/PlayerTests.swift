@@ -26,6 +26,9 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["transport.playing"].exists, "Select paused instead of only showing the controls")
         remote.press(.playPause)                                     // paused, the controls stay up
         XCTAssertTrue(app.descendants(matching: .any)["transport.paused"].exists(within: 2), "Play/Pause didn't pause")
+        // A second press: not inside the transport's 350 ms same-press window
+        // (one press can arrive twice; that one is dropped by design).
+        Thread.sleep(forTimeInterval: 0.4)
         remote.press(.playPause)
         XCTAssertTrue(app.descendants(matching: .any)["transport.playing"].exists(within: 2), "Play/Pause didn't resume")
     }
@@ -76,8 +79,16 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["player.time"].exists(within: 8), "it didn't play")
         let remote = XCUIRemote.shared
         let more = app.descendants(matching: .any)["player.more"]
-        remote.press(.down)                                          // the controls first (if they'd gone)…
-        if !more.exists(within: 1) { remote.press(.down) }           // …then More
+        // From a known state: the controls gone (0.8 s at -quickTimers), so
+        // the first Down brings them up and the second opens More. (Guessing
+        // with a 1 s wait raced that 0.8 s: the controls could go again and
+        // the second Down only bring them back.)
+        let edges = app.descendants(matching: .any)["edge.up"]
+        _ = edges.exists(within: 2)
+        XCTAssertTrue(edges.gone(within: 3), "the controls didn't hide")
+        remote.press(.down)
+        XCTAssertTrue(edges.exists(within: 2), "Down didn't bring the controls up")
+        remote.press(.down)
         XCTAssertTrue(more.exists(within: 2), "Down didn't open More")
         let opened = Date()
         XCTAssertTrue(more.gone(within: 8), "More stayed up, left alone")
