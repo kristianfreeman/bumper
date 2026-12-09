@@ -62,33 +62,16 @@ struct PersonPage: View {
     private static let photo: CGFloat = switch Layout.device { case .tv: 240; case .mac: 150; case .pad: 160; case .phone: 104 }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                header
-                let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
-                let cardWidth = Layout.cardWidth(width, columns: columns)
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
-                    ForEach(model.items) { item in
-                        LandscapeCard(item, width: cardWidth) { app.select(item, navigate: navigate) }
-                            .contextMenu { ItemContextMenu(item: item) }
-                            .accessibilityIdentifier("person.item.\(item.id)")
-                    }
-                }
-                .tvFocusSection()
-                if model.loaded, model.items.isEmpty {
-                    Text("Nothing of theirs in your library.")
-                        .font(.detailText).foregroundStyle(theme.secondaryText)
-                        .accessibilityIdentifier("person.empty")
-                }
+        Page(nil) {
+            header
+            ItemGrid(kind: CollectionPage.kind(of: model.items), items: model.items, identifier: "person.item")
+            if model.loaded, model.items.isEmpty {
+                Text("Nothing of theirs in your library.")
+                    .font(.detailText).foregroundStyle(theme.secondaryText)
+                    .accessibilityIdentifier("person.empty")
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
         }
-        .tvScrollClipDisabled()
         .notesScrollActivity()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
         .task(id: person.id) {
             guard let client = app.session?.client else { return }
             await model.load(personId: person.id, client: client)
@@ -103,7 +86,7 @@ struct PersonPage: View {
                 portrait
                 VStack(alignment: .leading, spacing: Self.phone ? 4 : 10) {
                     Text(name)
-                        .font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
+                        .font(.pageTitleSmall).foregroundStyle(theme.primaryText)
                         .lineLimit(2).minimumScaleFactor(0.7)
                         .accessibilityIdentifier("person.name")
                     // The card's own role stands in until the counts arrive.

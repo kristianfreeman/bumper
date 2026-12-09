@@ -15,7 +15,6 @@ struct SearchView: View {
     @State private var results: [BaseItem] = []
     @State private var searching = false
     @State private var understood: Understood?
-    @Environment(\.pageWidth) private var width
 
     struct Understood: Equatable {
         let words: String
@@ -24,44 +23,40 @@ struct SearchView: View {
         let fromService: Bool
     }
 
-    private var grouped: [(String, [BaseItem], Shelf<AnyView>.Style)] {
+    private var grouped: [(String, [BaseItem], CardKind)] {
         [
             // Films and shows first; episodes (a show's name matches dozens) last.
             ("Movies", results.filter { $0.kind == .movie }, .poster),
             ("Shows", results.filter { $0.kind == .series }, .poster),
             ("Playlists", results.filter { $0.kind == .playlist }, .poster),
             ("Collections", results.filter { $0.kind == .boxSet }, .poster),
-            ("Videos", results.filter { $0.kind == .video }, .landscape),
-            ("Episodes", results.filter { $0.kind == .episode }, .landscape),
+            ("Videos", results.filter { $0.kind == .video }, .wide),
+            ("Episodes", results.filter { $0.kind == .episode }, .wide),
         ].filter { !$0.1.isEmpty }
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Layout.shelfSpacing) {
-                if let understood, understood.words == term {
-                    UnderstoodSection(understood: understood, available: width)
-                }
-                ForEach(grouped, id: \.0) { title, items, style in
-                    Shelf(title, items: items, style: style) { item in
-                        AnyView(card(item, style: style))
-                    }
-                }
-                if !query.isEmpty && results.isEmpty && understood == nil {
-                    Group {
-                        if searching {
-                            ProgressView().controlSize(.large)
-                                .accessibilityIdentifier("search.loading")
-                        } else {
-                            ContentUnavailableView.search(text: query)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 360)          // centred under the keyboard
+        Page(nil, keepsBar: true) {
+            if let understood, understood.words == term {
+                UnderstoodSection(understood: understood)
+            }
+            ForEach(grouped, id: \.0) { title, items, kind in
+                PageSection(title) {
+                    CardRow(kind, items) { item, width in card(item, kind: kind, width: width) }
                 }
             }
-            .padding(.vertical, 40)
+            if !query.isEmpty && results.isEmpty && understood == nil {
+                Group {
+                    if searching {
+                        ProgressView().controlSize(.large)
+                            .accessibilityIdentifier("search.loading")
+                    } else {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 360)          // centred under the keyboard
+            }
         }
-        .tvScrollClipDisabled()
         .onAppear {
             // Tests: `-searchQuery <words>` types for you.
             let args = ProcessInfo.processInfo.arguments
@@ -113,12 +108,12 @@ struct SearchView: View {
     }
 
     @ViewBuilder
-    private func card(_ item: BaseItem, style: Shelf<AnyView>.Style) -> some View {
-        if style == .landscape {
-            LandscapeCard(item, kind: .still) { app.select(item, navigate: navigate) }
+    private func card(_ item: BaseItem, kind: CardKind, width: CGFloat) -> some View {
+        if kind == .wide {
+            LandscapeCard(item, width: width, kind: .still) { app.select(item, navigate: navigate) }
                 .contextMenu { ItemContextMenu(item: item) }
         } else {
-            PosterCard(item) { app.select(item, navigate: navigate) }
+            PosterCard(item, width: width) { app.select(item, navigate: navigate) }
                 .contextMenu { ItemContextMenu(item: item) }
         }
     }
@@ -127,47 +122,25 @@ struct SearchView: View {
 /// "Movies · unwatched · comedy · from the 1980s" — eight of them, and the rest.
 private struct UnderstoodSection: View {
     let understood: SearchView.Understood
-    let available: CGFloat
-    @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
-    @Environment(\.theme) private var theme
-
-    private var columns: Int { Layout.columns(available, minWidth: Layout.landscapeMin, max: 4) }
-    private var width: CGFloat { Layout.cardWidth(available, columns: columns) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(alignment: .center, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(understood.filter.parts.map(understood.filter.text).joined(separator: " · ").capitalizedFirst)
-                        .font(.sectionTitle).foregroundStyle(theme.primaryText)
-                    Text(understood.items.isEmpty ? "Nothing in your library fits that yet." : "From your \(understood.filter.libraryName == "Everything" ? "library" : understood.filter.libraryName.lowercased()).")
-                        .font(.detailText).foregroundStyle(theme.secondaryText)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("search.understood")
-                .accessibilityValue(understood.fromService ? "service" : "device")
-                Spacer()
-                if !understood.items.isEmpty {
-                    Pill("View All", systemImage: "square.grid.2x2", size: .small) {
-                        navigate(.grid(GridSpec(title: understood.words.capitalizedFirst, filter: understood.filter)))
-                    }
-                    .accessibilityIdentifier("search.viewAll")
-                }
-            }
+        PageSection(understood.filter.parts.map(understood.filter.text).joined(separator: " · ").capitalizedFirst,
+                    subtitle: understood.items.isEmpty ? "Nothing in your library fits that yet."
+                        : "From your \(understood.filter.libraryName == "Everything" ? "library" : understood.filter.libraryName.lowercased()).",
+                    identifier: "search.understood") {
             if !understood.items.isEmpty {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
-                    ForEach(understood.items) { item in
-                        LandscapeCard(item, width: width) { app.select(item, navigate: navigate) }
-                            .contextMenu { ItemContextMenu(item: item) }
-                            .accessibilityIdentifier("card.understood.\(item.id)")
-                    }
+                Pill("View All", systemImage: "square.grid.2x2", size: .small) {
+                    navigate(.grid(GridSpec(title: understood.words.capitalizedFirst, filter: understood.filter)))
                 }
+                .accessibilityIdentifier("search.viewAll")
+            }
+        } content: {
+            if !understood.items.isEmpty {
+                ItemGrid(kind: .poster, items: understood.items)
             }
         }
-        .padding(.horizontal, Layout.horizontalMargin)
-        .tvFocusSection()
+        .accessibilityValue(understood.fromService ? "service" : "device")
     }
 }
 

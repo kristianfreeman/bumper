@@ -79,7 +79,7 @@ struct SettingsView: View {
     }
 
     private var header: some View {
-        Text("Settings").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
+        Text("Settings").font(.pageTitle).foregroundStyle(theme.primaryText)
     }
 
     // MARK: Libraries
@@ -204,8 +204,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func choices(for tiles: [SettingTile]) -> some View {
         if let editing, let tile = tiles.first(where: { $0.id == editing }), case .choice(let options, let current, _) = tile.kind {
-            ScrollView(.horizontal) {
-                HStack(spacing: 14) {
+            ScrollingControlRow {
                     ForEach(options, id: \.key) { option in
                         Pill(option.title, systemImage: option.key == current ? "checkmark" : "circle", size: .small,
                              active: option.key == current, alwaysShowsTitle: true) { pick(tile, option.key) }
@@ -213,12 +212,7 @@ struct SettingsView: View {
                             .onFocused { preview = (tile.id, option.key) }
                             .accessibilityIdentifier("setting.\(tile.id).\(option.key)")
                     }
-                }
-                .padding(.vertical, 12)
-                .padding(.horizontal, 6)
             }
-            .tvScrollClipDisabled()
-            .tvFocusSection()
             .id(editing)
             .onAppear { focusCurrent(of: tile) }
         }
@@ -358,8 +352,7 @@ struct SettingsView: View {
     private var look: some View {
         VStack(alignment: .leading, spacing: 24) {
             SectionTitle(title: "Look", lede: "\(themes.theme.name) — \(themes.theme.tagline)")
-            ScrollView(.horizontal) {
-                HStack(spacing: 30) {
+            ScrollingControlRow {
                     ForEach(Theme.signature) { t in
                         Button { themes.select(t) } label: {
                             ThemePreview(theme: t, selected: t.id == theme.id, locked: t.isPremium && !themes.isUnlocked)
@@ -369,7 +362,7 @@ struct SettingsView: View {
                     }
                     Button { navigate(.settings("themes")) } label: {
                         VStack(alignment: .leading, spacing: 14) {
-                            Image(systemName: "square.grid.3x3.fill").font(.system(size: 44))
+                            Image(systemName: "square.grid.3x3.fill").font(.largeTitle)
                                 .frame(width: 240, height: 135)
                                 .background(theme.surface, in: .rect(cornerRadius: 18))
                             Text("All Themes").font(.detailText.weight(.semibold))
@@ -378,10 +371,7 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("settings.themes")
-                }
-                .padding(.vertical, 20)
             }
-            .tvScrollClipDisabled()
         }
         .tvFocusSection()
         .id("look")
@@ -518,7 +508,7 @@ private struct SettingTileFace: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center) {
                 Image(systemName: tile.symbol)
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.title2.weight(.semibold))
                     .frame(width: 60, height: 60)
                     .background(focused ? Color.black.opacity(0.07) : theme.primaryText.opacity(0.08), in: .circle)
                 Spacer(minLength: 12)
@@ -608,7 +598,7 @@ private struct AccountCard: View {
             HStack(spacing: 40) {
                 UserAvatar(size: 150)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(session.account.userName).font(.system(size: Layout.sectionTitle, weight: .bold)).foregroundStyle(theme.primaryText)
+                    Text(session.account.userName).font(.sectionTitle).foregroundStyle(theme.primaryText)
                     Text("\(session.server.name) · \(session.server.url.host() ?? session.server.url.absoluteString)\(session.server.version.map { " · Jellyfin \($0)" } ?? "")")
                         .font(.detailText).foregroundStyle(theme.secondaryText)
                     HStack(spacing: 16) {
@@ -626,8 +616,8 @@ private struct AccountCard: View {
                 }
                 Spacer()
             }
-            .padding(Platform.isTV ? 36 : 20)
-            .background(theme.surface.opacity(0.55), in: .rect(cornerRadius: Platform.isTV ? 36 : 22))
+            .padding(PanelMetrics.padding)
+            .background(theme.surface.opacity(0.55), in: .rect(cornerRadius: PanelMetrics.radius))
             .tvFocusSection()
             .approvesDevices(isPresented: $approving)
         }

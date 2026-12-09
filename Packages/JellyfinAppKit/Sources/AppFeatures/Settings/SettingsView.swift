@@ -75,7 +75,7 @@ struct ThemesView: View {
                 ForEach(Theme.families, id: \.name) { family in
                     VStack(alignment: .leading, spacing: 20) {
                         Text(family.name).font(.title3.bold())
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(240), spacing: 32), count: 6), alignment: .leading, spacing: 40) {
+                        TileGrid(.medium) {
                             ForEach(family.themes) { theme in
                                 Button { store.select(theme) } label: {
                                     ThemePreview(theme: theme, selected: theme.id == current.id, locked: theme.isPremium && !store.isUnlocked)

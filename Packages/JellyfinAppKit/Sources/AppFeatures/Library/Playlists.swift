@@ -75,29 +75,12 @@ struct PlaylistsPage: View {
     @State private var list: [BaseItem]?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(library.name ?? "Playlists").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let list, !list.isEmpty { Text(Playlists.lede(list)).font(.pageLede).foregroundStyle(theme.secondaryText) }
-                }
-                let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
-                let cardWidth = Layout.cardWidth(width, columns: columns)
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
-                    ForEach(list ?? []) { PlaylistCard(playlist: $0, width: cardWidth) }
-                }
-                .tvFocusSection()
-                if list?.isEmpty == true {
-                    Text("No video playlists yet. Make one in Jellyfin and it shows up here.").font(.detailText).foregroundStyle(theme.secondaryText)
-                }
+        Page(library.name ?? "Playlists", lede: list.flatMap { $0.isEmpty ? nil : Playlists.lede($0) }, small: true) {
+            CardGrid(.wide, list ?? []) { PlaylistCard(playlist: $0, width: $1) }
+            if list?.isEmpty == true {
+                Text("No video playlists yet. Make one in Jellyfin and it shows up here.").font(.detailText).foregroundStyle(theme.secondaryText)
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
         }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
         .task {
             guard let client = app.session?.client else { return }
             list = (try? await Playlists.list(library: library.id, client: client)) ?? []
@@ -118,46 +101,27 @@ struct PlaylistPage: View {
 
     var body: some View {
         let items = items ?? []
-        ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(details?.name ?? playlist.name ?? "Playlist").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                        .accessibilityIdentifier("playlist.title")
-                    if let lede = Playlists.lede(items: items) { Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText) }
-                    HStack(spacing: Platform.isTV ? 24 : 12) {
-                        Pill("Play", systemImage: "play.fill", size: .large, prominent: true, alwaysShowsTitle: true) { play(from: 0, in: items) }
-                            .focused($playFocused)
-                            .accessibilityIdentifier("playlist.play")
-                        Pill("Shuffle", systemImage: "shuffle", size: .large, alwaysShowsTitle: true) { play(from: 0, in: items.shuffled()) }
-                            .accessibilityIdentifier("playlist.shuffle")
-                    }
-                    .disabled(items.isEmpty)
-                    .padding(.top, 6)
-                }
-                .tvFocusSection()
-                let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
-                let cardWidth = Layout.cardWidth(width, columns: columns)
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.shelfSpacing + 8) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                        LandscapeCard(item, width: cardWidth, kind: item.kind == .episode ? .still : .landscape, caption: Playlists.caption(item, at: i)) {
-                            play(from: i, in: items)
-                        }
-                        .contextMenu { ItemContextMenu(item: item) }
-                        .accessibilityIdentifier("playlist.item.\(i)")
-                    }
-                }
-                .tvFocusSection()
-                if self.items?.isEmpty == true {
-                    Text("Nothing in this playlist yet.").font(.detailText).foregroundStyle(theme.secondaryText)
-                }
+        let indexed = items.enumerated().map { IndexedItem(index: $0.offset, item: $0.element) }
+        return Page(details?.name ?? playlist.name ?? "Playlist", lede: Playlists.lede(items: items), small: true, identifier: "playlist.title") {
+            ControlRow {
+                Pill("Play", systemImage: "play.fill", size: .large, prominent: true, alwaysShowsTitle: true) { play(from: 0, in: items) }
+                    .focused($playFocused)
+                    .accessibilityIdentifier("playlist.play")
+                Pill("Shuffle", systemImage: "shuffle", size: .large, alwaysShowsTitle: true) { play(from: 0, in: items.shuffled()) }
+                    .accessibilityIdentifier("playlist.shuffle")
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            .disabled(items.isEmpty)
+            CardGrid(.wide, indexed) { entry, width in
+                LandscapeCard(entry.item, width: width, kind: entry.item.kind == .episode ? .still : .landscape, caption: Playlists.caption(entry.item, at: entry.index)) {
+                    play(from: entry.index, in: items)
+                }
+                .contextMenu { ItemContextMenu(item: entry.item) }
+                .accessibilityIdentifier("playlist.item.\(entry.index)")
+            }
+            if self.items?.isEmpty == true {
+                Text("Nothing in this playlist yet.").font(.detailText).foregroundStyle(theme.secondaryText)
+            }
         }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
         .defaultFocus($playFocused, true)
         .task {
             guard let client = app.session?.client else { return }

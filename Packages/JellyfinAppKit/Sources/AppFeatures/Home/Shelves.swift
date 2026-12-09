@@ -5,11 +5,10 @@ import Instrumentation
 import JellyfinAPI
 import Observation
 
-/// The rows past a page's first few — every collection, each genre, "Because
-/// you watched", the decades: Home and the libraries are made of them, Netflix
-/// style, so most of what you'd want is a row away. Each is only a title and
-/// where its cards come from until it's about to scroll into view; then it
-/// loads, and a row that comes back empty goes.
+/// Discover's lines past a page's first few — every collection, each genre,
+/// "Because you watched", the decades. Each is only a title and where its
+/// cards come from until it's about to scroll into view; then it loads
+/// (its posters and its line of copy), and one that comes back empty goes.
 nonisolated enum Shelves {
     /// Where a row's cards come from.
     enum Source: Codable, Sendable, Hashable {
@@ -54,7 +53,7 @@ nonisolated enum Shelves {
         if !movies.isEmpty {
             rows.append(row("favourites", "Your Favourites", nil, sort: ["SortName"], order: .ascending, filters: ["IsFavorite"]))
         }
-        return Spotlight.placed(in: rows)
+        return rows
     }
 
     // MARK: A library
@@ -83,7 +82,7 @@ nonisolated enum Shelves {
             rows.append(s)
         }
         rows += await boxsets.dropFirst(6)
-        return Spotlight.placed(in: rows)
+        return rows
     }
 
     // MARK: Filling a row
@@ -112,7 +111,7 @@ nonisolated enum Shelves {
         var all = q
         all.limit = 100
         if all.sortBy == ["Random"] { all.sortBy = ["SortName"]; all.sortOrder = .ascending }
-        var s = BrowseSection(id: id, title: title, items: [], style: .poster, scrolls: true, seeAll: all)
+        var s = BrowseSection(id: id, title: title, items: [], style: .poster, seeAll: all)
         s.subtitle = subtitle ?? (line == nil ? nil : " ")
         s.source = .query(q)
         s.line = line
@@ -126,7 +125,7 @@ nonisolated enum Shelves {
         q.fields = []
         let played = (try? await client.items(q))?.items ?? []
         return played.map { item in
-            var s = BrowseSection(id: "because-\(parentId ?? "home")-\(item.id)", title: "Because You Watched \(item.name ?? "That")", items: [], style: .landscape, scrolls: true)
+            var s = BrowseSection(id: "because-\(parentId ?? "home")-\(item.id)", title: "Because You Watched \(item.name ?? "That")", items: [], style: .landscape)
             s.source = .similar(item.id)
             return s
         }
@@ -185,33 +184,37 @@ nonisolated enum Shelves {
 final class LazyShelves {
     private(set) var sections: [BrowseSection] = []
     @ObservationIgnored private var asked: Set<String> = []
-    /// Films already in a spotlight on the page: each is in one only.
-    @ObservationIgnored private var spotlit: Set<String> = []
+    /// Where the filled lines are kept between launches, so they show at
+    /// once next time (and are refreshed behind them).
+    @ObservationIgnored var cacheKey: String?
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    /// Lines shown from last launch: refreshed, quietly, as they come near.
+    @ObservationIgnored private var stale: Set<String> = []
 
+    /// Last launch's lines, filled, while this launch's are on their way.
+    func restore() async {
+        guard sections.isEmpty, let cacheKey,
+              let cached = await ContentCache.shared.value([BrowseSection].self, for: cacheKey), !cached.isEmpty else { return }
+        sections = cached
+        stale = Set(cached.map(\.id))
+    }
     /// A new set of rows: those already filled keep their cards.
     func replace(_ rows: [BrowseSection]) {
         let filled = Dictionary(sections.filter { !$0.items.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         sections = rows.map { filled[$0.id] ?? $0 }
         asked = asked.intersection(Set(filled.keys))
-        spotlit = Set(sections.filter { $0.spotlight != nil }.flatMap { $0.items.map(\.id) })
     }
 
     /// A row's about to show: its cards (once). Empty, it goes.
     func near(_ id: String, client: JellyfinClient) async {
-        // A spotlight fills from its row: that row's cards first (if it
-        // hasn't them yet, it fills the spotlight as it does).
-        if let row = sections.first(where: { $0.id == id }), let below = row.spotlight {
-            await near(below, client: client)
-            await fillSpotlight(above: below, client: client)
-            return
-        }
-        guard !asked.contains(id), let row = sections.first(where: { $0.id == id }), let source = row.source, row.items.isEmpty else { return }
+        guard !asked.contains(id), let row = sections.first(where: { $0.id == id }), let source = row.source,
+              row.items.isEmpty || stale.contains(id) else { return }
+        stale.remove(id)
         asked.insert(id)
         let (items, total) = await Shelves.items(for: source, client: client)
         guard let i = sections.firstIndex(where: { $0.id == id }) else { return }
         if items.isEmpty {
             sections.remove(at: i)
-            sections.removeAll { $0.spotlight == id }        // nothing for its spotlight either
             return
         }
         BlurHashCache.shared.prewarm(items)
@@ -222,23 +225,17 @@ final class LazyShelves {
             filled.subtitle = RowLine.make(line, items: items, total: filled.total ?? total) ?? " "
         }
         sections[i] = filled
-        await fillSpotlight(above: id, client: client)
+        save()
     }
 
-    /// The spotlight over row `below`, once that row has its cards: the best
-    /// of them for it, with what it's about (one item's details). None that
-    /// will do: the spotlight goes.
-    private func fillSpotlight(above below: String, client: JellyfinClient) async {
-        guard let spot = sections.first(where: { $0.spotlight == below }), !asked.contains(spot.id),
-              let items = sections.first(where: { $0.id == below })?.items, !items.isEmpty else { return }
-        asked.insert(spot.id)
-        for candidate in Spotlight.candidates(items, excluding: spotlit).prefix(3) {
-            guard let full = try? await client.item(id: candidate.id, fields: ItemField.hero),
-                  !(full.overview ?? "").isEmpty else { continue }
-            spotlit.insert(full.id)
-            if let i = sections.firstIndex(where: { $0.id == spot.id }) { sections[i].items = [full] }
-            return
+    /// The filled lines, kept (a burst of fills writes once).
+    private func save() {
+        guard let cacheKey else { return }
+        saving?.cancel()
+        saving = Task { [sections] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            await ContentCache.shared.store(sections.filter { !$0.items.isEmpty }, for: cacheKey)
         }
-        sections.removeAll { $0.id == spot.id }
     }
 }

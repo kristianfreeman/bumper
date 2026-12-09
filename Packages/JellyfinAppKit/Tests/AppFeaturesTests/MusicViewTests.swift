@@ -12,10 +12,11 @@ extension OnScreen {
     struct Music {
         @Test func theLibraryHasItsArtistsAndAlbums() async throws {
             let page = Screen(route: "music:view-music")
-            try await page.wait(for: "collection.artists")
-            try await page.wait(for: "collection.albums")
-            try await page.wait(for: "card.albums.album-0")
+            try await page.wait(for: "music.row.Artists")
+            try await page.wait(for: "music.row.Albums")
             try await page.wait(for: "music.shuffleAll")
+            try await page.press("music.row.Albums")
+            try await page.wait(for: "album.album-0")
             page.snapshot("music-library")
         }
 
@@ -37,15 +38,15 @@ extension OnScreen {
         /// one ends, so it starts with no gap (muted: nothing is heard).
         @Test func anAlbumPlaysIntoItsNextSongAlreadyBuffered() async throws {
             let page = Screen(route: "album:album-0", http: true)
-            try await page.wait(for: "song.2", timeout: .seconds(5))
+            try await page.wait(for: "song.2")
             page.snapshot("music-album")
             try await page.press("album.play")
-            try await page.waitUntil("playing", timeout: .seconds(5)) { (page.app.music?.position ?? 0) > 0.2 }
+            try await page.waitUntil("playing") { (page.app.music?.position ?? 0) > 0.2 }
             let player = try #require(page.app.music)
             #expect(player.queue.entries.map(\.track.name) == ["Rising", "Still Rising", "Summit"])
-            try await page.waitUntil("into the second song", timeout: .seconds(5)) { player.queue.index == 1 }
+            try await page.waitUntil("into the second song") { player.queue.index == 1 }
             #expect((player.bufferedAtLastChange ?? 0) > 1, "the second song wasn't loaded ahead")
-            try await page.waitUntil("playing on", timeout: .seconds(3)) { player.position > 0.2 }
+            try await page.waitUntil("playing on") { player.position > 0.2 }
             #expect(player.current?.name == "Still Rising" && player.isPlaying)
             page.snapshot("music-album-playing")
             page.app.showsMusic = true
@@ -59,12 +60,12 @@ extension OnScreen {
         @Test func anAlbumDownloadsAndPlaysFromTheDevice() async throws {
             let page = Screen(route: "album:album-0", http: true)
             let store = try #require(page.app.downloads)
-            try await page.wait(for: "song.2", timeout: .seconds(5))
+            try await page.wait(for: "song.2")
             try await page.press("album.download")
-            try await page.waitUntil("downloaded", timeout: .seconds(10)) { store.songs(album: "album-0").count == 3 }
+            try await page.waitUntil("downloaded") { store.songs(album: "album-0").count == 3 }
             page.snapshot("music-album-downloaded")
             try await page.press("album.play")
-            try await page.waitUntil("playing", timeout: .seconds(5)) { (page.app.music?.position ?? 0) > 0.2 }
+            try await page.waitUntil("playing") { (page.app.music?.position ?? 0) > 0.2 }
             page.app.stopMusic()
             store.remove(store.songs.map(\.id))
         }

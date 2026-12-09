@@ -98,54 +98,61 @@ final class MusicLibraryModel {
     }
 }
 
+/// A music library, Apple Music's way, on every device: where to go
+/// (Artists, Albums, Songs, Genres, Downloaded) as lines, Shuffle All, then
+/// what's new as covers.
 struct MusicLibraryView: View {
     let library: BaseItem
     @Environment(AppModel.self) private var app
+    @Environment(\.navigate) private var navigate
     @State private var model = MusicLibraryModel()
-    @State private var tracker = FocusTracker()
-    @FocusState private var firstCardFocused: Bool
+    @FocusState private var firstFocused: Bool
 
-    @Environment(\.pageWidth) private var width
+    /// The places in a music library.
+    private struct Place: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let kind: MusicGrid.Kind
+    }
 
     var body: some View {
-        Group {
-            if MusicLayout.isList(width) {
-                MusicLibraryList(library: library, model: model, shuffleAll: shuffleAll)
-            } else {
-                rows
+        let recent = model.sections.first { $0.id == "recent" }?.items ?? []
+        var places = [Place(id: "Artists", title: "Artists", symbol: "music.microphone", kind: .artists),
+                      Place(id: "Albums", title: "Albums", symbol: "square.stack", kind: .albums),
+                      Place(id: "Songs", title: "Songs", symbol: "music.note", kind: .songs),
+                      Place(id: "Genres", title: "Genres", symbol: "guitars", kind: .genres)]
+        if app.downloads?.songs.isEmpty == false {
+            places.append(Place(id: "Downloaded", title: "Downloaded", symbol: "arrow.down.circle", kind: .downloaded))
+        }
+        return Page(library.name ?? "Music", lede: model.lede) {
+            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player) }
+        } content: {
+            LineList(places) { place in
+                Line(place.title, leading: .symbol(place.symbol)) {
+                    navigate(.musicGrid(MusicGrid(title: place.title, kind: place.kind, libraryId: library.id)))
+                }
+                .accessibilityIdentifier("music.row.\(place.title)")
+                .modifier(FirstFocus(binding: place.id == places.first?.id ? $firstFocused : nil))
+            }
+            ControlRow {
+                Pill("Shuffle All", systemImage: "shuffle", alwaysShowsTitle: true) { shuffleAll() }
+                    .accessibilityIdentifier("music.shuffleAll")
+            }
+            if !recent.isEmpty {
+                PageSection("Recently Added") {
+                    CardGrid(.square, Array(recent.prefix(12))) { album, width in
+                        SquareCard(album, subtitle: album.albumArtist, progress: nil, width: width) { app.openMusic(album, navigate: navigate) }
+                            .contextMenu { MusicContextMenu(item: album) }
+                    }
+                }
             }
         }
         .task {
             guard let client = app.session?.client else { return }
             await model.load(library: library, client: client, downloads: app.downloads)
-            tracker.seed(model.sections.first?.items.first)
         }
-    }
-
-    /// TV, iPad and Mac: rows of covers.
-    private var rows: some View {
-        ZStack(alignment: .top) {
-            TrackedBackdrop(tracker: tracker)
-            CollectionList(sections: model.sections, firstCardFocus: $firstCardFocused) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .firstTextBaseline, spacing: 24) {
-                        Text(library.name ?? "Music").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(.white)
-                        Spacer()
-                        if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player) }
-                    }
-                    if let lede = model.lede { Text(lede).font(.pageLede).foregroundStyle(.white.opacity(0.75)) }
-                    if !model.sections.isEmpty {
-                        Pill("Shuffle All", systemImage: "shuffle", size: .small, alwaysShowsTitle: true) { shuffleAll() }
-                            .accessibilityIdentifier("music.shuffleAll")
-                            .padding(.top, 8)
-                    }
-                }
-                .padding(.top, 20)
-            }
-        }
-        .environment(\.focusTracker, tracker)
-        .claimsLaunchFocus($firstCardFocused, ready: !model.sections.isEmpty, key: "music")
-        .hidesNavigationBar()
+        .claimsLaunchFocus($firstFocused, ready: true, key: "music")
     }
 
     /// 300 songs from anywhere in the library, in a random order.
@@ -159,72 +166,44 @@ struct MusicLibraryView: View {
     }
 }
 
-/// Every album or artist (in a genre), as a grid that loads as it scrolls.
+/// Everything of one kind in a music library: artists and genres as lists,
+/// albums as covers, songs as a track list. Loads as it scrolls.
 struct MusicGridPage: View {
     let grid: MusicGrid
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
-    @Environment(\.pageWidth) private var width
-    @Environment(\.theme) private var theme
     @State private var items: [BaseItem] = []
     @State private var total: Int?
     @State private var loading = false
 
     var body: some View {
-        let artists = grid.kind == .artists
-        let list = MusicLayout.isList(width)
-        let columns = list ? MusicLayout.coverColumns(width)
-            : artists ? Layout.columns(width, minWidth: Layout.castWidth + 20, max: 12)
-            : Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
-        let cardWidth = Layout.cardWidth(width, columns: columns)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(grid.title).font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let total { Text(MusicLayout.count(total, grid.kind)).font(.pageLede).foregroundStyle(theme.secondaryText) }
+        Page(grid.title, lede: total.map { MusicLayout.count($0, grid.kind) }) {
+            switch grid.kind {
+            case .songs:
+                SongList(songs: items, numbered: false, albumArtist: nil, onReachEnd: { Task { await loadMore() } }) { i in
+                    app.playMusic(items, start: i, from: grid.title)
                 }
-                if grid.kind == .songs {
-                    SongList(songs: items, numbered: false, albumArtist: nil) { i in app.playMusic(items, start: i, from: grid.title) }
-                    if total.map({ items.count < $0 }) ?? false {
-                        ProgressView().frame(maxWidth: .infinity).onAppear { Task { await loadMore() } }
-                    }
-                } else if grid.kind == .genres || (artists && list) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(items) { item in
-                            if grid.kind == .genres {
-                                MusicListRow(title: MusicGenre.name(item.name ?? "") ?? "") {
-                                    navigate(.musicGrid(MusicGrid(title: MusicGenre.name(item.name ?? "") ?? "", kind: .albums, libraryId: grid.libraryId, genre: item.name)))
-                                }
-                            } else {
-                                MusicListRow(title: item.name ?? "", leading: { ArtistThumb(artist: item) }) { app.openMusic(item, navigate: navigate) }
-                                    .contextMenu { MusicContextMenu(item: item) }
-                            }
-                        }
-                    }
-                } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                          alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
-                    ForEach(items) { item in
-                        Group {
-                            if item.kind == .musicArtist {
-                                ArtistCard(artist: item) { app.openMusic(item, navigate: navigate) }
-                            } else {
-                                SquareCard(item, subtitle: item.albumArtist, progress: nil, width: cardWidth) { app.openMusic(item, navigate: navigate) }
-                            }
-                        }
-                        .contextMenu { MusicContextMenu(item: item) }
-                        .onAppear { if item.id == items.last?.id { Task { await loadMore() } } }
-                    }
+            case .genres:
+                LineList(items) { genre in
+                    let name = MusicGenre.name(genre.name ?? "") ?? ""
+                    Line(name) { navigate(.musicGrid(MusicGrid(title: name, kind: .albums, libraryId: grid.libraryId, genre: genre.name))) }
+                        .accessibilityIdentifier("music.row.\(name)")
                 }
+            case .artists:
+                LineList(items) { artist in
+                    Line(artist.name ?? "", leading: .picture(artist, round: true)) { app.openMusic(artist, navigate: navigate) }
+                        .contextMenu { MusicContextMenu(item: artist) }
+                        .accessibilityIdentifier("music.row.\(artist.name ?? "")")
+                }
+            case .albums, .downloaded:
+                CardGrid(.square, items, onReachEnd: { Task { await loadMore() } }) { album, width in
+                    SquareCard(album, subtitle: album.albumArtist, progress: nil, width: width) { app.openMusic(album, navigate: navigate) }
+                        .contextMenu { MusicContextMenu(item: album) }
+                        .accessibilityIdentifier("album.\(album.id)")
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, Platform.isTV ? 60 : 20)
         }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
         .task { await loadMore() }
-        .hidesNavigationBar()
     }
 
     private func loadMore() async {
@@ -264,37 +243,57 @@ struct AlbumPage: View {
     let album: BaseItem
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
-    @Environment(\.pageWidth) private var width
     @Environment(\.theme) private var theme
     @State private var details: BaseItem?
     @State private var songs: [BaseItem]?
     @FocusState private var playFocused: Bool
 
     private var shown: BaseItem { details ?? album }
-    private var wide: Bool { width > 900 }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Platform.isTV ? 50 : 24) {
-                header
-                if let songs {
-                    SongList(songs: songs, numbered: true, albumArtist: shown.albumArtist) { i in
-                        app.playMusic(songs, start: i, from: shown.name)
+        Page(nil) {
+            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player) }
+        } content: {
+            Masthead(shown, facts: factsLine) {
+                if let artist = shown.albumArtist {
+                    Button {
+                        if let id = (shown.albumArtists ?? []).first?.id { navigate(.artist(BaseItem(id: id, name: artist, kind: .musicArtist))) }
+                    } label: {
+                        Text(artist).font(.title3.weight(.semibold)).foregroundStyle(theme.accent)
                     }
-                    if let facts = footnote(songs) {
-                        Text(facts).font(.smallText).foregroundStyle(theme.secondaryText)
-                    }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity)
+                    .buttonStyle(.borderless)
+                    .disabled(shown.albumArtists?.first?.id == nil)
                 }
+            } actions: {
+                Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) {
+                    if let songs { app.playMusic(songs, from: shown.name) }
+                }
+                .focused($playFocused)
+                .accessibilityIdentifier("album.play")
+                Pill("Shuffle", systemImage: "shuffle", alwaysShowsTitle: true) {
+                    if let songs { app.playMusic(songs, shuffled: true, from: shown.name) }
+                }
+                .accessibilityIdentifier("album.shuffle")
+                if let songs { AlbumDownloadPill(name: shown.name ?? "This album", songs: songs) }
+                Menu {
+                    MusicContextMenu(item: shown, songs: songs)
+                } label: {
+                    PillFace("More", size: .regular) { PillSymbol("ellipsis", size: .regular) }
+                }
+                .buttonStyle(PillButtonStyle())
+                .bareMenu()
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, Platform.isTV ? 60 : 20)
-        }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .overlay(alignment: .topTrailing) {
-            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player).padding(.trailing, Layout.horizontalMargin).padding(.top, 20) }
+            .disabled(songs?.isEmpty ?? true)
+            if let songs {
+                SongList(songs: songs, numbered: true, albumArtist: shown.albumArtist) { i in
+                    app.playMusic(songs, start: i, from: shown.name)
+                }
+                if let facts = footnote(songs) {
+                    Text(facts).font(.smallText).foregroundStyle(theme.secondaryText)
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
         }
         .task {
             // Saved on this device: shown from there at once, needing nothing
@@ -313,56 +312,6 @@ struct AlbumPage: View {
             if let s, s.count > saved.count { songs = s } else if songs == nil { songs = s ?? [] }
             playFocused = true
         }
-        .hidesNavigationBar()
-    }
-
-    @ViewBuilder private var header: some View {
-        let cover = wide ? min(Platform.isTV ? 460 : 300, width * 0.32) : min(width * 0.72, 340)
-        let layout = wide ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Platform.isTV ? 60 : 32)) : AnyLayout(VStackLayout(alignment: .center, spacing: 20))
-        layout {
-            Artwork(item: shown, kind: .poster, width: cover)
-                .frame(width: cover, height: cover)
-                .clipShape(.rect(cornerRadius: Platform.isTV ? 20 : 10))
-                .shadow(color: .black.opacity(0.4), radius: 24, y: 12)
-            VStack(alignment: wide ? .leading : .center, spacing: Platform.isTV ? 14 : 8) {
-                Text(shown.name ?? "").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    .lineLimit(3).multilineTextAlignment(wide ? .leading : .center)
-                if let artist = shown.albumArtist {
-                    Button {
-                        if let id = (shown.albumArtists ?? []).first?.id { navigate(.artist(BaseItem(id: id, name: artist, kind: .musicArtist))) }
-                    } label: {
-                        Text(artist).font(.title3.weight(.semibold)).foregroundStyle(theme.accent)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(shown.albumArtists?.first?.id == nil)
-                }
-                if let line = factsLine { Text(line).font(.detailText).foregroundStyle(theme.secondaryText) }
-                HStack(spacing: Platform.isTV ? 24 : 12) {
-                    Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) {
-                        if let songs { app.playMusic(songs, from: shown.name) }
-                    }
-                    .focused($playFocused)
-                    .accessibilityIdentifier("album.play")
-                    Pill("Shuffle", systemImage: "shuffle", alwaysShowsTitle: true) {
-                        if let songs { app.playMusic(songs, shuffled: true, from: shown.name) }
-                    }
-                    .accessibilityIdentifier("album.shuffle")
-                    if let songs { AlbumDownloadPill(name: shown.name ?? "This album", songs: songs) }
-                    Menu {
-                        MusicContextMenu(item: shown, songs: songs)
-                    } label: {
-                        PillFace("More", size: .regular) { PillSymbol("ellipsis", size: .regular) }
-                    }
-                    .buttonStyle(PillButtonStyle())
-                    .bareMenu()
-                }
-                .disabled(songs?.isEmpty ?? true)
-                .padding(.top, 8)
-                .tvFocusSection()
-            }
-            .frame(maxWidth: wide ? .infinity : nil, alignment: wide ? .leading : .center)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private var factsLine: String? {
@@ -386,8 +335,6 @@ struct ArtistPage: View {
     let artist: BaseItem
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
-    @Environment(\.pageWidth) private var width
-    @Environment(\.theme) private var theme
     @State private var albums: [BaseItem]?
     @State private var top: [BaseItem] = []
     @State private var details: BaseItem?
@@ -396,40 +343,30 @@ struct ArtistPage: View {
     private var shown: BaseItem { details ?? artist }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Platform.isTV ? 60 : 28) {
-                header
-                if !top.isEmpty {
-                    VStack(alignment: .leading, spacing: RowHeader<EmptyView>.gap) {
-                        RowHeader("Top songs", subtitle: "The ones you play most.")
-                        SongList(songs: top, numbered: false, albumArtist: shown.name) { i in app.playMusic(top, start: i, from: shown.name) }
-                    }
-                }
-                if let albums {
-                    VStack(alignment: .leading, spacing: RowHeader<EmptyView>.gap) {
-                        RowHeader("Albums", subtitle: albums.isEmpty ? "None in your library." : "Newest first.")
-                        let columns = Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
-                        let cardWidth = Layout.cardWidth(width, columns: columns)
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                                  alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
-                            ForEach(albums) { album in
-                                SquareCard(album, subtitle: album.productionYear.map(String.init), progress: nil, width: cardWidth) { navigate(.album(album)) }
-                                    .contextMenu { MusicContextMenu(item: album) }
-                            }
-                        }
-                    }
-                    .tvFocusSection()
-                } else {
-                    ProgressView().frame(maxWidth: .infinity)
+        Page(nil) {
+            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player) }
+        } content: {
+            Masthead(shown, round: true, facts: shown.genres.flatMap { $0.isEmpty ? nil : $0.prefix(3).joined(separator: " · ") }) {
+                Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { play(shuffled: false) }
+                    .focused($playFocused)
+                    .accessibilityIdentifier("artist.play")
+                Pill("Shuffle", systemImage: "shuffle", alwaysShowsTitle: true) { play(shuffled: true) }
+            }
+            if !top.isEmpty {
+                PageSection("Top songs", subtitle: "The ones you play most.") {
+                    SongList(songs: top, numbered: false, albumArtist: shown.name) { i in app.playMusic(top, start: i, from: shown.name) }
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, Platform.isTV ? 60 : 20)
-        }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .overlay(alignment: .topTrailing) {
-            if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player).padding(.trailing, Layout.horizontalMargin).padding(.top, 20) }
+            if let albums {
+                PageSection("Albums", subtitle: albums.isEmpty ? "None in your library." : "Newest first.") {
+                    CardGrid(.square, albums) { album, width in
+                        SquareCard(album, subtitle: album.productionYear.map(String.init), progress: nil, width: width) { navigate(.album(album)) }
+                            .contextMenu { MusicContextMenu(item: album) }
+                    }
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
         }
         .task {
             guard let client = app.session?.client else { return }
@@ -441,31 +378,6 @@ struct ArtistPage: View {
             albums = a ?? []
             top = t ?? []
             playFocused = true
-        }
-        .hidesNavigationBar()
-    }
-
-    private var header: some View {
-        let size: CGFloat = Platform.isTV ? 260 : 140
-        return HStack(alignment: .center, spacing: Platform.isTV ? 50 : 20) {
-            Artwork(item: shown, kind: .poster, width: size)
-                .frame(width: size, height: size)
-                .clipShape(.circle)
-                .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
-            VStack(alignment: .leading, spacing: Platform.isTV ? 16 : 8) {
-                Text(shown.name ?? "").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText).lineLimit(2)
-                if let genres = shown.genres, !genres.isEmpty {
-                    Text(genres.prefix(3).joined(separator: " · ")).font(.detailText).foregroundStyle(theme.secondaryText)
-                }
-                HStack(spacing: Platform.isTV ? 24 : 12) {
-                    Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { play(shuffled: false) }
-                        .focused($playFocused)
-                        .accessibilityIdentifier("artist.play")
-                    Pill("Shuffle", systemImage: "shuffle", alwaysShowsTitle: true) { play(shuffled: true) }
-                }
-                .padding(.top, 6)
-                .tvFocusSection()
-            }
         }
     }
 
@@ -481,94 +393,63 @@ struct ArtistPage: View {
 // MARK: - Songs
 
 /// An album's songs, or an artist's top ones: Select plays from that song.
-/// Discs get a heading when there's more than one.
+/// Discs get a heading when there's more than one. Each song is a `Line`.
 struct SongList: View {
     let songs: [BaseItem]
     /// Track numbers (an album) or the album's cover (anything else).
     let numbered: Bool
     /// Artists are shown only where they're not this one.
     let albumArtist: String?
+    var onReachEnd: (() -> Void)? = nil
     let play: (Int) -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
 
+    /// A line of the list: a song, or a disc's heading.
+    private struct Entry: Identifiable {
+        let id: String
+        let index: Int
+        let song: BaseItem?
+        let disc: Int?
+    }
+
     var body: some View {
-        let discs = Set(songs.compactMap(\.parentIndexNumber)).count > 1
-        LazyVStack(alignment: .leading, spacing: Platform.isTV ? 6 : 0) {
-            ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
-                if numbered, discs, song.parentIndexNumber != (i > 0 ? songs[i - 1].parentIndexNumber : nil) {
-                    Text("Disc \(song.parentIndexNumber ?? 1)").font(.headline).foregroundStyle(theme.secondaryText)
-                        .padding(.top, i == 0 ? 0 : 20).padding(.bottom, 6).padding(.horizontal, Platform.isTV ? 20 : 4)
-                }
-                Button { play(i) } label: {
-                    SongRow(song: song, numbered: numbered, albumArtist: albumArtist, playing: app.music?.current?.id == song.id,
-                            saved: app.downloads?.record(song.id)?.isDone == true)
-                }
-                .buttonStyle(BareButtonStyle())
-                .contextMenu { MusicContextMenu(item: song) }
-                .accessibilityIdentifier("song.\(i)")
+        let discs = numbered && Set(songs.compactMap(\.parentIndexNumber)).count > 1
+        var entries: [Entry] = []
+        for (i, song) in songs.enumerated() {
+            if discs, song.parentIndexNumber != (i > 0 ? songs[i - 1].parentIndexNumber : nil) {
+                entries.append(Entry(id: "disc-\(song.parentIndexNumber ?? 1)", index: i, song: nil, disc: song.parentIndexNumber ?? 1))
+            }
+            entries.append(Entry(id: "\(i)-\(song.id)", index: i, song: song, disc: nil))
+        }
+        let lastID = entries.last?.id
+        return LineList(entries, single: true) { entry in
+            if let disc = entry.disc {
+                Text("Disc \(disc)").font(.sectionSubtitle.weight(.semibold)).foregroundStyle(theme.secondaryText)
+                    .padding(.top, entry.index == 0 ? 0 : PageMetrics.headingGap)
+            } else if let song = entry.song {
+                line(song, index: entry.index)
+                    .contextMenu { MusicContextMenu(item: song) }
+                    .accessibilityIdentifier("song.\(entry.index)")
+                    .onAppear { if entry.id == lastID { onReachEnd?() } }
             }
         }
-        .tvFocusSection()
     }
-}
 
-struct SongRow: View {
-    let song: BaseItem
-    let numbered: Bool
-    let albumArtist: String?
-    let playing: Bool
-    var saved = false
-    @Environment(\.isFocused) private var focused
-
-    private var secondLine: String {
+    private func line(_ song: BaseItem, index: Int) -> some View {
+        let playing = app.music?.current?.id == song.id
+        let saved = app.downloads?.record(song.id)?.isDone == true
         let by = song.artistLine ?? albumArtist ?? ""
-        guard !numbered, let album = song.album, !album.isEmpty else { return by.isEmpty ? " " : by }
-        return by.isEmpty ? album : "\(by) · \(album)"
-    }
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        HStack(spacing: Platform.isTV ? 24 : 12) {
-            Group {
-                if playing {
-                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(focused ? .black : theme.accent)
-                } else if numbered {
-                    Text(song.indexNumber.map(String.init) ?? "–").monospacedDigit().foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-                } else {
-                    Artwork(item: song, kind: .poster, width: Platform.isTV ? 64 : 40)
-                        .frame(width: Platform.isTV ? 64 : 40, height: Platform.isTV ? 64 : 40)
-                        .clipShape(.rect(cornerRadius: 4))
-                }
-            }
-            .frame(width: numbered || playing ? (Platform.isTV ? 44 : 28) : (Platform.isTV ? 64 : 40))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.name ?? "").lineLimit(1).fontWeight(playing ? .semibold : .regular)
-                // Always two lines, so rows line up: who it's by (and, away
-                // from its album, which album).
-                Text(secondLine).font(.smallText).lineLimit(1).foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-            }
-            Spacer(minLength: 12)
-            if song.isFavorite { Image(systemName: "heart.fill").font(.smallText).foregroundStyle(focused ? .black : theme.accent) }
-            if saved {
-                Image(systemName: "arrow.down.circle.fill").font(.smallText).foregroundStyle(theme.secondaryText)
-                    .accessibilityLabel("Downloaded")
-            }
-            Text(clock(song.seconds)).monospacedDigit().foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
+        // Always two lines, so rows line up: who it's by (and, away from its
+        // album, which album).
+        let second = numbered || (song.album ?? "").isEmpty ? (by.isEmpty ? " " : by) : (by.isEmpty ? song.album! : "\(by) · \(song.album!)")
+        let leading: LineLeading = playing ? .playing : numbered ? .number(song.indexNumber.map(String.init) ?? "–") : .picture(song, round: false)
+        var marks: [String] = []
+        if song.isFavorite { marks.append("heart.fill") }
+        if saved { marks.append("arrow.down.circle.fill") }
+        return Line(song.name ?? "", subtitle: second, leading: leading, opens: false, detail: clock(song.seconds), marks: marks, emphasised: playing) {
+            play(index)
         }
-        .font(.detailText)
-        .foregroundStyle(focused ? .black : theme.primaryText)
-        .padding(.horizontal, Platform.isTV ? 20 : 4)
-        .padding(.vertical, Platform.isTV ? 14 : 10)
-        .background {
-            if Platform.isTV { RoundedRectangle(cornerRadius: 14).fill(focused ? Color.white : Color.white.opacity(0.04)) }
-        }
-        .overlay(alignment: .bottom) {
-            if !Platform.isTV { Divider().opacity(0.5) }
-        }
-        .contentShape(.rect)
-        .scaleEffect(focused ? 1.015 : 1)
-        .animation(.spring(duration: 0.18), value: focused)
     }
 }
 
@@ -732,17 +613,9 @@ enum MusicGenre {
         "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "J-Pop", "Synthpop"]
 }
 
-// MARK: - Lists (iPhone, and narrow windows)
+// MARK: - Words
 
 enum MusicLayout {
-    /// Narrow pages read music as lists, as Apple Music does on a phone; the
-    /// TV and wide pages keep rows of covers.
-    static func isList(_ width: CGFloat) -> Bool { !Platform.isTV && width < 700 }
-
-    /// Covers in a list page: two on a phone, more as the page widens (an
-    /// unfolded phone), never bigger than about 190 pt.
-    static func coverColumns(_ width: CGFloat) -> Int { max(2, Layout.columns(width, minWidth: 150, max: 6)) }
-
     static func count(_ n: Int, _ kind: MusicGrid.Kind) -> String {
         let (one, many) = switch kind {
         case .albums, .downloaded: ("album", "albums")
@@ -751,127 +624,5 @@ enum MusicLayout {
         case .genres: ("genre", "genres")
         }
         return "\(n.formatted()) \(n == 1 ? one : many)."
-    }
-}
-
-/// The music library on a phone: where to go (Artists, Albums, Songs,
-/// Genres, Downloaded), then what's new, two covers to a row.
-struct MusicLibraryList: View {
-    let library: BaseItem
-    let model: MusicLibraryModel
-    let shuffleAll: () -> Void
-    @Environment(AppModel.self) private var app
-    @Environment(\.navigate) private var navigate
-    @Environment(\.pageWidth) private var width
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        let id = library.id
-        let recent = model.sections.first { $0.id == "recent" }?.items ?? []
-        let saved = app.downloads?.songs.isEmpty == false
-        let coverColumns = MusicLayout.coverColumns(width)
-        let cardWidth = Layout.cardWidth(width, columns: coverColumns)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(library.name ?? "Music").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let lede = model.lede { Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText) }
-                }
-                VStack(spacing: 0) {
-                    MusicListRow(title: "Artists", symbol: "music.microphone") { navigate(.musicGrid(MusicGrid(title: "Artists", kind: .artists, libraryId: id))) }
-                    MusicListRow(title: "Albums", symbol: "square.stack") { navigate(.musicGrid(MusicGrid(title: "Albums", kind: .albums, libraryId: id))) }
-                    MusicListRow(title: "Songs", symbol: "music.note") { navigate(.musicGrid(MusicGrid(title: "Songs", kind: .songs, libraryId: id))) }
-                    MusicListRow(title: "Genres", symbol: "guitars") { navigate(.musicGrid(MusicGrid(title: "Genres", kind: .genres, libraryId: id))) }
-                    if saved {
-                        MusicListRow(title: "Downloaded", symbol: "arrow.down.circle") { navigate(.musicGrid(MusicGrid(title: "Downloaded", kind: .downloaded, libraryId: id))) }
-                    }
-                }
-                Button(action: shuffleAll) {
-                    Label("Shuffle All", systemImage: "shuffle").font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                }
-                .buttonStyle(.bordered).tint(theme.accent)
-                .accessibilityIdentifier("music.shuffleAll")
-                if !recent.isEmpty {
-                    Text("Recently Added").font(.sectionTitle).foregroundStyle(theme.primaryText)
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: coverColumns),
-                              alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
-                        ForEach(recent.prefix(12)) { album in
-                            SquareCard(album, subtitle: album.albumArtist, progress: nil, width: cardWidth) { app.openMusic(album, navigate: navigate) }
-                                .contextMenu { MusicContextMenu(item: album) }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 20)
-        }
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
-    }
-}
-
-/// One line of a music list: an optional symbol or picture, the name, and a
-/// chevron, over a hairline.
-struct MusicListRow<Leading: View>: View {
-    let title: String
-    var subtitle: String? = nil
-    let leading: Leading
-    let action: () -> Void
-    @Environment(\.theme) private var theme
-
-    init(title: String, subtitle: String? = nil, @ViewBuilder leading: () -> Leading, action: @escaping () -> Void) {
-        self.title = title
-        self.subtitle = subtitle
-        self.leading = leading()
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                leading
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.body).foregroundStyle(theme.primaryText).lineLimit(1)
-                    if let subtitle { Text(subtitle).font(.smallText).foregroundStyle(theme.secondaryText).lineLimit(1) }
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.7))
-            }
-            .padding(.vertical, 11)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
-        .accessibilityIdentifier("music.row.\(title)")
-    }
-}
-
-extension MusicListRow where Leading == EmptyView {
-    init(title: String, subtitle: String? = nil, action: @escaping () -> Void) {
-        self.init(title: title, subtitle: subtitle, leading: { EmptyView() }, action: action)
-    }
-}
-
-extension MusicListRow where Leading == MusicRowSymbol {
-    init(title: String, symbol: String, action: @escaping () -> Void) {
-        self.init(title: title, leading: { MusicRowSymbol(name: symbol) }, action: action)
-    }
-}
-
-struct MusicRowSymbol: View {
-    let name: String
-    @Environment(\.theme) private var theme
-    var body: some View {
-        Image(systemName: name).font(.title3).foregroundStyle(theme.accent).frame(width: 30)
-    }
-}
-
-/// An artist's round picture in a list.
-struct ArtistThumb: View {
-    let artist: BaseItem
-    var body: some View {
-        Artwork(item: artist, kind: .poster, width: 48)
-            .frame(width: 48, height: 48)
-            .clipShape(Circle())
     }
 }

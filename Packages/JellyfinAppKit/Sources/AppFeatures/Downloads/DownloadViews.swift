@@ -105,7 +105,12 @@ struct DownloadsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
     @Environment(\.theme) private var theme
-    @Environment(\.pageWidth) private var width
+
+    /// A show's downloaded episodes, as one tile.
+    private struct ShowGroup: Identifiable {
+        let episodes: [DownloadRecord]
+        var id: String { episodes[0].item.seriesId ?? episodes[0].id }
+    }
 
     var body: some View {
         let store = app.downloads
@@ -113,87 +118,54 @@ struct DownloadsView: View {
         let active = all.filter { !$0.isDone }.sorted { $0.addedAt < $1.addedAt }
         let films = all.filter { $0.isDone && $0.item.seriesId == nil && $0.item.kind != .audio }.sorted { ($0.item.name ?? "") < ($1.item.name ?? "") }
         let shows = Dictionary(grouping: all.filter { $0.isDone && $0.item.seriesId != nil }, by: { $0.item.seriesId! })
-            .values.sorted { ($0.first?.item.seriesName ?? "") < ($1.first?.item.seriesName ?? "") }
+            .values.sorted { ($0.first?.item.seriesName ?? "") < ($1.first?.item.seriesName ?? "") }.map(ShowGroup.init)
         let albums = MusicLibraryModel.albums(of: store?.songs ?? [])
-        let squareColumns = Layout.columns(width, minWidth: Layout.squareWidth * 0.8, max: 7)
-        let squareWidth = Layout.cardWidth(width, columns: squareColumns)
-        let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
-        let cardWidth = Layout.cardWidth(width, columns: columns)
-        let grid = Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 48) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Downloads").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    Text(DownloadWords.lede(films: films.count, episodes: shows.reduce(0) { $0 + $1.count }, used: store?.bytesUsed ?? 0, free: store?.freeBytes))
-                        .font(.pageLede).foregroundStyle(theme.secondaryText)
-                }
-                if all.isEmpty {
-                    Text("Download a film, an episode or an album from its page, and it plays from here with no connection.")
-                        .font(.detailText).foregroundStyle(theme.secondaryText)
-                }
-                if !active.isEmpty {
-                    section("Downloading", subtitle: active.count == 1 ? "One on its way." : "\(active.count) on their way, one at a time.") {
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(active) { DownloadRow(record: $0) }
-                        }
-                    }
-                }
-                if !films.isEmpty {
-                    section("Films", subtitle: DownloadWords.count(films.count, "film", "films") + ", " + DownloadWords.bytes(films.reduce(0) { $0 + ($1.size ?? 0) }) + ".") {
-                        LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.shelfSpacing) {
-                            ForEach(films) { r in
-                                LandscapeCard(r.item, width: cardWidth) { app.play(r.item) }
-                                    .contextMenu { Button("Remove Download", systemImage: "trash", role: .destructive) { store?.remove([r.id]) } }
-                                    .accessibilityIdentifier("downloads.film.\(r.id)")
-                            }
-                        }
-                    }
-                }
-                if !shows.isEmpty {
-                    section("Shows", subtitle: DownloadWords.count(shows.count, "show", "shows") + ".") {
-                        LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.shelfSpacing) {
-                            ForEach(shows, id: \.first!.item.seriesId) { episodes in
-                                let first = episodes[0]
-                                ShowTile(record: first, count: episodes.count, bytes: episodes.reduce(0) { $0 + ($1.size ?? 0) }, width: cardWidth) {
-                                    navigate(.downloadedShow(first.item.seriesId!))
-                                }
-                                .contextMenu { Button("Remove All Episodes", systemImage: "trash", role: .destructive) { store?.removeSeries(first.item.seriesId!) } }
-                            }
-                        }
-                    }
-                }
-                if !albums.isEmpty, let store {
-                    let songs = store.songs
-                    section("Music", subtitle: DownloadWords.count(albums.count, "album", "albums") + ", " + DownloadWords.bytes(songs.reduce(0) { $0 + (store.record($1.id)?.size ?? 0) }) + ".") {
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(squareWidth), spacing: Layout.cardSpacing, alignment: .top), count: squareColumns),
-                                  alignment: .leading, spacing: Layout.shelfSpacing) {
-                            ForEach(albums) { album in
-                                SquareCard(album, subtitle: album.albumArtist, progress: nil, width: squareWidth) { navigate(.album(album)) }
-                                    .contextMenu {
-                                        Button("Play", systemImage: "play") { app.playMusic(store.songs(album: album.id), from: album.name) }
-                                        Button("Remove Download", systemImage: "trash", role: .destructive) { store.remove(store.songs(album: album.id).map(\.id)) }
-                                    }
-                                    .accessibilityIdentifier("downloads.album.\(album.id)")
-                            }
-                        }
+        Page("Downloads", lede: DownloadWords.lede(films: films.count, episodes: shows.reduce(0) { $0 + $1.episodes.count }, used: store?.bytesUsed ?? 0, free: store?.freeBytes),
+             small: true) {
+            if all.isEmpty {
+                Text("Download a film, an episode or an album from its page, and it plays from here with no connection.")
+                    .font(.detailText).foregroundStyle(theme.secondaryText)
+            }
+            if !active.isEmpty {
+                PageSection("Downloading", subtitle: active.count == 1 ? "One on its way." : "\(active.count) on their way, one at a time.") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(active) { DownloadRow(record: $0) }
                     }
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 40)
-        }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
-    }
-
-    private func section<C: View>(_ title: String, subtitle: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.sectionTitle).foregroundStyle(theme.primaryText)
-                Text(subtitle).font(.detailText).foregroundStyle(theme.secondaryText)
+            if !films.isEmpty {
+                PageSection("Films", subtitle: DownloadWords.count(films.count, "film", "films") + ", " + DownloadWords.bytes(films.reduce(0) { $0 + ($1.size ?? 0) }) + ".") {
+                    CardGrid(.wide, films) { r, width in
+                        LandscapeCard(r.item, width: width) { app.play(r.item) }
+                            .contextMenu { Button("Remove Download", systemImage: "trash", role: .destructive) { store?.remove([r.id]) } }
+                            .accessibilityIdentifier("downloads.film.\(r.id)")
+                    }
+                }
             }
-            content()
+            if !shows.isEmpty {
+                PageSection("Shows", subtitle: DownloadWords.count(shows.count, "show", "shows") + ".") {
+                    CardGrid(.wide, shows) { group, width in
+                        let first = group.episodes[0]
+                        ShowTile(record: first, count: group.episodes.count, bytes: group.episodes.reduce(0) { $0 + ($1.size ?? 0) }, width: width) {
+                            navigate(.downloadedShow(first.item.seriesId!))
+                        }
+                        .contextMenu { Button("Remove All Episodes", systemImage: "trash", role: .destructive) { store?.removeSeries(first.item.seriesId!) } }
+                    }
+                }
+            }
+            if !albums.isEmpty, let store {
+                let songs = store.songs
+                PageSection("Music", subtitle: DownloadWords.count(albums.count, "album", "albums") + ", " + DownloadWords.bytes(songs.reduce(0) { $0 + (store.record($1.id)?.size ?? 0) }) + ".") {
+                    CardGrid(.square, albums) { album, width in
+                        SquareCard(album, subtitle: album.albumArtist, progress: nil, width: width) { navigate(.album(album)) }
+                            .contextMenu {
+                                Button("Play", systemImage: "play") { app.playMusic(store.songs(album: album.id), from: album.name) }
+                                Button("Remove Download", systemImage: "trash", role: .destructive) { store.remove(store.songs(album: album.id).map(\.id)) }
+                            }
+                            .accessibilityIdentifier("downloads.album.\(album.id)")
+                    }
+                }
+            }
         }
     }
 }
@@ -258,53 +230,32 @@ struct DownloadedShowView: View {
     let seriesId: String
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
-    @Environment(\.pageWidth) private var width
     @State private var confirmRemoveAll = false
 
     var body: some View {
         let store = app.downloads
         let episodes = store?.episodes(seriesId: seriesId) ?? []
         let seasons = Dictionary(grouping: episodes, by: { $0.item.parentIndexNumber ?? 0 }).sorted { $0.key < $1.key }
-        let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
-        let cardWidth = Layout.cardWidth(width, columns: columns)
-        let grid = Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 44) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(episodes.first?.item.seriesName ?? "Show").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                        Text("\(DownloadWords.count(episodes.count, "episode", "episodes")) on this device, \(DownloadWords.bytes(episodes.reduce(0) { $0 + ($1.size ?? 0) })).")
-                            .font(.pageLede).foregroundStyle(theme.secondaryText)
-                    }
-                    Spacer()
-                    if !episodes.isEmpty {
-                        Pill("Remove All", systemImage: "trash", size: .small, alwaysShowsTitle: true) { confirmRemoveAll = true }
-                            .accessibilityIdentifier("downloads.removeShow")
-                    }
-                }
-                ForEach(seasons, id: \.key) { season, eps in
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack {
-                            Text(season == 0 ? "Specials" : "Season \(season)").font(.sectionTitle).foregroundStyle(theme.primaryText)
-                            Spacer()
-                            Pill("Remove Season", systemImage: "trash", size: .small) { store?.remove(eps.map(\.id)) }
-                        }
-                        LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.shelfSpacing) {
-                            ForEach(eps) { r in
-                                LandscapeCard(r.item, width: cardWidth, kind: .still) { app.play(r.item) }
-                                    .contextMenu { Button("Remove Download", systemImage: "trash", role: .destructive) { store?.remove([r.id]) } }
-                                    .accessibilityIdentifier("downloads.episode.\(r.id)")
-                            }
-                        }
+        Page(episodes.first?.item.seriesName ?? "Show",
+             lede: "\(DownloadWords.count(episodes.count, "episode", "episodes")) on this device, \(DownloadWords.bytes(episodes.reduce(0) { $0 + ($1.size ?? 0) })).",
+             small: true) {
+            if !episodes.isEmpty {
+                Pill("Remove All", systemImage: "trash", size: .small, alwaysShowsTitle: true) { confirmRemoveAll = true }
+                    .accessibilityIdentifier("downloads.removeShow")
+            }
+        } content: {
+            ForEach(seasons, id: \.key) { season, eps in
+                PageSection(season == 0 ? "Specials" : "Season \(season)") {
+                    Pill("Remove Season", systemImage: "trash", size: .small) { store?.remove(eps.map(\.id)) }
+                } content: {
+                    CardGrid(.wide, eps) { r, width in
+                        LandscapeCard(r.item, width: width, kind: .still) { app.play(r.item) }
+                            .contextMenu { Button("Remove Download", systemImage: "trash", role: .destructive) { store?.remove([r.id]) } }
+                            .accessibilityIdentifier("downloads.episode.\(r.id)")
                     }
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 40)
         }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
         .confirmationDialog("Remove every downloaded episode?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
             Button("Remove All", role: .destructive) { store?.removeSeries(seriesId) }
             Button("Cancel", role: .cancel) {}

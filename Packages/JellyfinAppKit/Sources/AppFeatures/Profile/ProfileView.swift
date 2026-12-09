@@ -82,113 +82,59 @@ final class ProfileModel {
 struct ProfileView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
+    @Environment(\.pageWidth) private var width
     @State private var model = ProfileModel()
 
     var body: some View {
-        Group {
-            if Platform.isTV { tvBody } else { compactBody }
+        Page(nil) {
+            identity
+            TileGrid(.small) { statTiles }
+            genres
+            details
         }
-        .background(theme.backgroundGradient.ignoresSafeArea())
         .task {
             guard let client = app.session?.client else { return }
             await model.load(client: client)
         }
     }
 
-    /// iPhone, iPad, Mac: one column — who, then the numbers, then the rest.
-    private var compactBody: some View {
-        let phone = Layout.device == .phone
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                let header = phone ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 24))
-                header {
-                    UserAvatar(size: phone ? 96 : 112)
-                    VStack(alignment: phone ? .center : .leading, spacing: 6) {
-                        Text(model.user?.name ?? app.session?.account.userName ?? "")
-                            .font(.title.bold()).foregroundStyle(theme.primaryText)
-                        HStack(spacing: 10) {
-                            if model.user?.policy?.isAdministrator == true {
-                                Text("Administrator").font(.labelText.weight(.semibold))
-                                    .padding(.horizontal, 10).padding(.vertical, 4)
-                                    .background(theme.accent.opacity(0.2), in: .capsule)
-                                    .foregroundStyle(theme.accent)
-                            }
-                            if let active = model.user?.lastActivityDate {
-                                Text("Active \(active.formatted(.relative(presentation: .named)))")
-                                    .font(.subheadline).foregroundStyle(theme.secondaryText)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: phone ? .center : .leading)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: phone ? 140 : 170), spacing: 14)], spacing: 14) { statTiles(compact: true) }
-                genres
-                details
-            }
-            .frame(maxWidth: 900)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 24)
-        }
-        .hidesNavigationBar()
-    }
-
-    /// The TV: who on the left, the numbers on the right.
-    private var tvBody: some View {
-        HStack(alignment: .top, spacing: 80) {
-            identity
-                .frame(width: 520)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 50) {
-                    statGrid
-                    genres
-                    details
-                }
-                .padding(.vertical, 40)
-            }
-            .tvScrollClipDisabled()
-        }
-        .padding(.horizontal, 40)
-        .padding(.top, 40)
-    }
-
+    /// Who: the picture, the name, what they are; beside each other on a
+    /// wide page, stacked on a phone.
     private var identity: some View {
-        VStack(spacing: 24) {
-            UserAvatar(size: 260)
-            Text(model.user?.name ?? app.session?.account.userName ?? "")
-                .font(.system(size: 52, weight: .bold)).foregroundStyle(theme.primaryText)
-            if model.user?.policy?.isAdministrator == true {
-                Text("Administrator").font(.labelText.weight(.semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .background(theme.accent.opacity(0.2), in: .capsule)
-                    .foregroundStyle(theme.accent)
+        let wide = width >= MastheadMetrics.wideFrom
+        let layout = wide ? AnyLayout(HStackLayout(spacing: MastheadMetrics.gap)) : AnyLayout(VStackLayout(spacing: MastheadMetrics.lineGap))
+        return layout {
+            UserAvatar(size: PanelMetrics.avatar)
+            VStack(alignment: wide ? .leading : .center, spacing: MastheadMetrics.lineGap) {
+                Text(model.user?.name ?? app.session?.account.userName ?? "")
+                    .font(.pageTitleSmall).foregroundStyle(theme.primaryText)
+                if model.user?.policy?.isAdministrator == true {
+                    Text("Administrator").font(.labelText.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(theme.accent.opacity(0.2), in: .capsule)
+                        .foregroundStyle(theme.accent)
+                }
+                if let active = model.user?.lastActivityDate {
+                    Text("Last active \(active.formatted(.relative(presentation: .named)))")
+                        .font(.detailText).foregroundStyle(theme.secondaryText)
+                }
+                if app.accounts.accounts.count > 1 {
+                    Pill("Switch User", systemImage: "person.2", alwaysShowsTitle: true) { app.switchToNextAccount() }
+                        .accessibilityIdentifier("profile.switch")
+                }
             }
-            if let active = model.user?.lastActivityDate {
-                Text("Last active \(active.formatted(.relative(presentation: .named)))")
-                    .font(.detailText).foregroundStyle(theme.secondaryText)
-            }
-            // The TV's profile is a tab: switching people is here.
-            if app.accounts.accounts.count > 1 {
-                Pill("Switch User", systemImage: "person.2", alwaysShowsTitle: true) { app.switchToNextAccount() }
-                    .accessibilityIdentifier("profile.switch")
-            }
-            Spacer(minLength: 0)
         }
-        .padding(.top, 40)
+        .frame(maxWidth: .infinity, alignment: wide ? .leading : .center)
     }
 
-    private var statGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: 3), spacing: 32) { statTiles(compact: false) }
-    }
-
-    @ViewBuilder private func statTiles(compact: Bool) -> some View {
+    @ViewBuilder private var statTiles: some View {
         let s = model.stats
-        StatTile(symbol: "film", value: s.map { "\($0.moviesWatched)" }, label: "Movies watched", compact: compact)
-        StatTile(symbol: "tv", value: s.map { "\($0.episodesWatched)" }, label: "Episodes watched", compact: compact)
-        StatTile(symbol: "clock", value: s.map { Self.hours($0.hoursWatched) }, label: "Watched", compact: compact)
-        StatTile(symbol: "rectangle.stack", value: s.map { "\($0.showsStarted)" }, label: "Shows started", compact: compact)
-        StatTile(symbol: "play.circle", value: s.map { "\($0.inProgress)" }, label: "In progress", compact: compact)
-        StatTile(symbol: "heart", value: s.map { "\($0.favorites)" }, label: "Favorites", compact: compact)
+        StatTile(symbol: "film", value: s.map { "\($0.moviesWatched)" }, label: "Movies watched")
+        StatTile(symbol: "tv", value: s.map { "\($0.episodesWatched)" }, label: "Episodes watched")
+        StatTile(symbol: "clock", value: s.map { Self.hours($0.hoursWatched) }, label: "Watched")
+        StatTile(symbol: "rectangle.stack", value: s.map { "\($0.showsStarted)" }, label: "Shows started")
+        StatTile(symbol: "play.circle", value: s.map { "\($0.inProgress)" }, label: "In progress")
+        StatTile(symbol: "heart", value: s.map { "\($0.favorites)" }, label: "Favorites")
     }
 
     static func hours(_ h: Double) -> String {
@@ -198,44 +144,39 @@ struct ProfileView: View {
     @ViewBuilder
     private var genres: some View {
         if let top = model.stats?.topGenres, let most = top.first?.count, most > 0 {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Favourite Genres").font(.title3.bold()).foregroundStyle(theme.primaryText)
-                    .padding(.bottom, 4)
-                ForEach(top, id: \.self) { g in
-                    HStack(spacing: Platform.isTV ? 20 : 12) {
-                        Text(g.name).font(.detailText).foregroundStyle(theme.primaryText).lineLimit(1)
-                            .frame(width: Platform.isTV ? 220 : Layout.device == .phone ? 110 : 160, alignment: .leading)
-                        GeometryReader { geo in
-                            Capsule().fill(theme.accent.opacity(0.85))
-                                .frame(width: max(12, geo.size.width * CGFloat(g.count) / CGFloat(most)))
+            Panel {
+                VStack(alignment: .leading, spacing: MastheadMetrics.lineGap * 2) {
+                    Text("Favourite Genres").font(.sectionTitle).foregroundStyle(theme.primaryText)
+                    ForEach(top, id: \.self) { g in
+                        HStack(spacing: MastheadMetrics.lineGap * 2) {
+                            Text(g.name).font(.detailText).foregroundStyle(theme.primaryText).lineLimit(1)
+                                .frame(width: PanelMetrics.label, alignment: .leading)
+                            Meter(Double(g.count) / Double(most))
+                            Text("\(g.count)").font(.detailText.monospacedDigit()).foregroundStyle(theme.secondaryText)
+                                .frame(width: PanelMetrics.count, alignment: .trailing)
                         }
-                        .frame(height: Platform.isTV ? 14 : 10)
-                        Text("\(g.count)").font(.detailText.monospacedDigit()).foregroundStyle(theme.secondaryText).frame(width: Platform.isTV ? 60 : 40, alignment: .trailing)
                     }
                 }
             }
-            .padding(Platform.isTV ? 28 : 18)
-            .focusTile()
         }
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Server & Device").font(.title3.bold()).foregroundStyle(theme.primaryText)
-            Grid(alignment: .leading, horizontalSpacing: 40, verticalSpacing: 12) {
-                if let session = app.session {
-                    row("Server", model.server?.serverName ?? session.server.name)
-                    row("Jellyfin", model.server?.version ?? session.server.version ?? "–")
-                    row("Address", session.server.url.host() ?? session.server.url.absoluteString)
+        Panel {
+            VStack(alignment: .leading, spacing: MastheadMetrics.lineGap * 2) {
+                Text("Server & Device").font(.sectionTitle).foregroundStyle(theme.primaryText)
+                Grid(alignment: .leading, horizontalSpacing: 40, verticalSpacing: 12) {
+                    if let session = app.session {
+                        row("Server", model.server?.serverName ?? session.server.name)
+                        row("Jellyfin", model.server?.version ?? session.server.version ?? "–")
+                        row("Address", session.server.url.host() ?? session.server.url.absoluteString)
+                    }
+                    row(Platform.isTV ? "Apple TV" : DownloadWords.device, PerfRecorder.hardwareModel)
+                    row("App", "\(Brand.displayName) \(Brand.version) (\(Brand.build))")
                 }
-                row(Platform.isTV ? "Apple TV" : DownloadWords.device, PerfRecorder.hardwareModel)
-                row("App", "\(Brand.displayName) \(Brand.version) (\(Brand.build))")
+                .font(.detailText)
             }
-            .font(.detailText)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Platform.isTV ? 28 : 18)
-        .focusTile()
     }
 
     private func row(_ label: String, _ value: String) -> some View {
@@ -250,51 +191,19 @@ struct StatTile: View {
     let symbol: String
     let value: String?
     let label: String
-    /// iPhone, iPad, Mac: a smaller number, on one line.
-    var compact = false
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            Image(systemName: symbol).font(compact ? .body : .title3).foregroundStyle(theme.accent)
-            Text(value ?? "–").font(.system(size: compact ? 30 : 54, weight: .bold).monospacedDigit()).foregroundStyle(theme.primaryText)
-                .lineLimit(1).minimumScaleFactor(0.5)
-                .contentTransition(.numericText())
-            Text(label).font(compact ? .smallText : .detailText).foregroundStyle(theme.secondaryText).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(compact ? 16 : 28)
-        .animation(.easeOut(duration: 0.3), value: value)
-        .focusTile()
-    }
-}
-
-/// tvOS only scrolls to what can take focus: info cards on a stats page are
-/// focusable, with a gentle lift, so the remote can move down the page.
-struct FocusTile: ViewModifier {
-    @Environment(\.theme) private var theme
-    @FocusState private var focused: Bool
-
-    func body(content: Content) -> some View {
-        if Platform.isTV { tile(content) } else {
-            content.background(theme.surface.opacity(0.7), in: .rect(cornerRadius: 18))   // nothing to focus off the TV
+        Panel {
+            VStack(alignment: .leading, spacing: MastheadMetrics.lineGap) {
+                Image(systemName: symbol).font(.title3).foregroundStyle(theme.accent)
+                Text(value ?? "–").font(.statValue).foregroundStyle(theme.primaryText)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .contentTransition(.numericText())
+                Text(label).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(1)
+            }
         }
     }
-
-    private func tile(_ content: Content) -> some View {
-        content
-            .background(theme.surface.opacity(focused ? 1 : 0.7), in: .rect(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(theme.accent.opacity(focused ? 0.8 : 0), lineWidth: 3))
-            .scaleEffect(focused ? 1.03 : 1)
-            .shadowWhen(focused, color: .black.opacity(0.35), radius: 18, y: 8)
-            .focusable()
-            .focused($focused)
-            .animation(.easeOut(duration: 0.18), value: focused)
-    }
-}
-
-extension View {
-    func focusTile() -> some View { modifier(FocusTile()) }
 }
 
 /// The signed-in user's Jellyfin picture, or their monogram.

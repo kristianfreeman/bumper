@@ -333,15 +333,16 @@ public struct Badge: View {
 /// real cards arrive.
 public struct PlaceholderCard: View {
     let width: CGFloat
+    let aspect: CGFloat
     @Environment(\.theme) private var theme
 
-    public init(width: CGFloat) { self.width = width }
+    public init(width: CGFloat, aspect: CGFloat = 9.0 / 16.0) { self.width = width; self.aspect = aspect }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             RoundedRectangle(cornerRadius: theme.cardCornerRadius)
                 .fill(theme.primaryText.opacity(0.06))
-                .frame(width: width, height: width * 9 / 16)
+                .frame(width: width, height: width * aspect)
             RoundedRectangle(cornerRadius: 4).fill(theme.primaryText.opacity(0.06)).frame(width: width * 0.6, height: 14)
             RoundedRectangle(cornerRadius: 4).fill(theme.primaryText.opacity(0.04)).frame(width: width * 0.35, height: 12)
         }

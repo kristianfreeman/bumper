@@ -149,7 +149,7 @@ public enum Layout {
         #endif
     }()
 
-    private static func pick(tv: CGFloat, mac: CGFloat, pad: CGFloat, phone: CGFloat) -> CGFloat {
+    public static func pick(tv: CGFloat, mac: CGFloat, pad: CGFloat, phone: CGFloat) -> CGFloat {
         switch device { case .tv: tv; case .mac: mac; case .pad: pad; case .phone: phone }
     }
 
@@ -167,21 +167,6 @@ public enum Layout {
 
     /// Pills (and other controls drawn for the TV) at this fraction of their TV size.
     public static let pillScale = pick(tv: 1, mac: 0.55, pad: 0.6, phone: 0.55)
-
-    /// The narrowest a card may get before a grid drops a column.
-    public static let landscapeMin = pick(tv: 360, mac: 240, pad: 220, phone: 150)
-    public static let posterMin = pick(tv: 220, mac: 140, pad: 130, phone: 100)
-
-    /// Columns for cards at least `minWidth` wide in `available`, at most `max`.
-    public static func columns(_ available: CGFloat, minWidth: CGFloat, max: Int) -> Int {
-        let n = Int((available + cardSpacing) / (minWidth + cardSpacing))
-        return Swift.max(device == .phone ? 2 : 1, Swift.min(max, n))
-    }
-
-    /// The width of each of `columns` cards across `available`.
-    public static func cardWidth(_ available: CGFloat, columns: Int) -> CGFloat {
-        ((available - CGFloat(columns - 1) * cardSpacing) / CGFloat(columns)).rounded(.down)
-    }
 
     /// How much a focused card grows on the TV (picture and words as one;
     /// about what the system's own highlight grows a poster by).
@@ -202,6 +187,21 @@ extension Font {
     // The Mac's text styles run a size or two below iOS's (caption is 10 pt
     // there, body 13): on the Mac these follow the TV app on the Mac instead —
     // 13 pt to read, 11 pt for what's under it, ~21 pt row titles.
+
+    /// A page's name ("Home", "Movies").
+    public static var pageTitle: Font { .system(size: Layout.pageTitle, weight: .bold) }
+    /// A page's name where the page is about one thing ("Thrillers", an album).
+    public static var pageTitleSmall: Font { .system(size: Layout.pageTitleSmall, weight: .bold) }
+    /// A list line's name ("Because You Watched Heat").
+    public static var lineTitle: Font {
+        switch Layout.device {
+        case .tv: .headline
+        case .mac: .body.weight(.semibold)
+        default: .body.weight(.semibold)
+        }
+    }
+    /// The line under a list line's name.
+    public static var lineSubtitle: Font { Layout.device == .mac ? .subheadline : .footnote }
 
     /// The line under a page's title ("Five films arrived this week."):
     /// big on the TV, body size in a hand.

@@ -263,18 +263,12 @@ struct SignInView: View {
                         : "Pick your profile\(quickConnectCode == nil ? "" : ", or approve this \(thisDevice) from another device"). \(Brand.displayName) remembers you after this."
                 )
                 if !users.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 40) {
-                            ForEach(users) { user in
-                                ProfileButton(user: user, server: server, busy: busy == user.name) { pick(user) }
-                                    .accessibilityIdentifier("onboarding.user.\(user.name ?? user.id)")
-                            }
+                    ScrollingControlRow {
+                        ForEach(users) { user in
+                            ProfileButton(user: user, server: server, busy: busy == user.name) { pick(user) }
+                                .accessibilityIdentifier("onboarding.user.\(user.name ?? user.id)")
                         }
-                        .padding(.vertical, 30)
-                        .padding(.horizontal, 10)
                     }
-                    .tvScrollClipDisabled()
-                    .tvFocusSection()
                 }
                 HStack(spacing: 18) {
                     Pill(users.isEmpty ? "Sign In" : "Someone Else", systemImage: "person.badge.key", size: .small,

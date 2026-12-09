@@ -290,17 +290,13 @@ struct UpNextPanel: View {
                 Spacer(minLength: 0)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Platform.isTV ? 6 : 0) {
-                        ForEach(upNext) { entry in
-                            Button { player.jump(to: entry.id) } label: {
-                                SongRow(song: entry.track, numbered: false, albumArtist: nil, playing: false)
-                            }
-                            .buttonStyle(BareButtonStyle())
+                    LineList(upNext, single: true) { entry in
+                        Line(entry.track.name ?? "", subtitle: entry.track.artistLine ?? " ", leading: .picture(entry.track, round: false),
+                             opens: false, detail: clock(entry.track.seconds)) { player.jump(to: entry.id) }
                             .focused($focused, equals: entry.id)
                             .contextMenu {
                                 Button("Remove from Up Next", systemImage: "minus.circle", role: .destructive) { player.remove(entry: entry.id) }
                             }
-                        }
                     }
                     .padding(.vertical, 6)
                 }

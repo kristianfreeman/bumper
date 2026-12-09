@@ -24,36 +24,30 @@ enum QueueWords {
 /// Home's first collection when there's a plan.
 struct QueueSection: View {
     let store: QueueStore
-    var available: CGFloat
     var firstCardFocus: FocusState<Bool>.Binding? = nil
     @Environment(AppModel.self) private var app
-    @Environment(\.navigate) private var navigate
-    @Environment(\.theme) private var theme
 
-    private var columns: Int { Layout.columns(available, minWidth: Layout.landscapeMin, max: 4) }
-    private var width: CGFloat { Layout.rowCardWidth(available, columns: columns) }
+    /// A slot of the plan, by its entry.
+    private struct Slot: Identifiable {
+        let slot: QueuePlan.Slot
+        var id: String { slot.entry.id }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            RowHeader("Queue", subtitle: QueueWords.summary(store), identifier: "collection.queue") { QueueControls(store: store) }
+        let slots = store.timeline.map(Slot.init)
+        PageSection("Queue", subtitle: QueueWords.summary(store), identifier: "collection.queue") {
+            QueueControls(store: store)
+        } content: {
             // One row, like Home's others: sideways, as far as the plan goes.
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: Layout.cardSpacing) {
-                    ForEach(store.timeline, id: \.entry.id) { slot in
-                        LandscapeCard(slot.entry.item, width: width) { app.play(slot.entry.item) }
-                            .overlay(alignment: .topLeading) { TimeBadge(slot: slot).padding(12) }
-                            .contextMenu { ItemContextMenu(item: slot.entry.item) }
-                            .accessibilityIdentifier("card.queue.\(slot.entry.id)")
-                            .reportsFocus(slot.entry.item, row: "queue")
-                            .modifier(FirstFocus(binding: slot.entry.id == store.timeline.first?.entry.id ? firstCardFocus : nil))
-                    }
-                }
-                .scrollTargetLayout()
+            CardRow(.wide, slots) { s, width in
+                LandscapeCard(s.slot.entry.item, width: width) { app.play(s.slot.entry.item) }
+                    .overlay(alignment: .topLeading) { TimeBadge(slot: s.slot).padding(12) }
+                    .contextMenu { ItemContextMenu(item: s.slot.entry.item) }
+                    .accessibilityIdentifier("card.queue.\(s.id)")
+                    .reportsFocus(s.slot.entry.item, row: "queue")
+                    .modifier(FirstFocus(binding: s.id == slots.first?.id ? firstCardFocus : nil))
             }
-            .homeRow()
         }
-        .padding(.horizontal, Layout.horizontalMargin)
-        .tvFocusSection()
     }
 }
 
@@ -118,29 +112,18 @@ struct QueuePage: View {
 
     var body: some View {
         let store = app.queue
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Queue").font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    Text(QueueWords.summary(store)).font(.pageLede).foregroundStyle(theme.secondaryText)
-                    QueueControls(store: store, showsEdit: false).padding(.top, 10)
-                }
-                .tvFocusSection()
-                if store.isEmpty {
-                    Text("Add things from any page with “Add to Queue” — or hold Select on a card.")
-                        .font(.detailText).foregroundStyle(theme.secondaryText)
-                }
-                VStack(spacing: 14) {
-                    ForEach(store.timeline, id: \.entry.id) { slot in
-                        QueueRow(slot: slot, store: store)
-                    }
+        Page("Queue", lede: QueueWords.summary(store), small: true) {
+            QueueControls(store: store, showsEdit: false)
+            if store.isEmpty {
+                Text("Add things from any page with “Add to Queue” — or hold Select on a card.")
+                    .font(.detailText).foregroundStyle(theme.secondaryText)
+            }
+            VStack(spacing: 14) {
+                ForEach(store.timeline, id: \.entry.id) { slot in
+                    QueueRow(slot: slot, store: store)
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
         }
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
     }
 }
 

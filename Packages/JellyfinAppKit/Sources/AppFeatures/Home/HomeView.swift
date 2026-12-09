@@ -12,9 +12,6 @@ nonisolated struct BrowseSection: Identifiable, Codable, Sendable, Equatable {
     var title: String
     var items: [BaseItem]
     var style: Style
-    /// One row that scrolls sideways (Continue Watching, Next Up), not a grid
-    /// of two rows with "View all".
-    var scrolls = false
     var seeAll: ItemQuery?
     /// The line of copy under the title.
     var subtitle: String? = nil
@@ -40,8 +37,6 @@ nonisolated struct BrowseSection: Identifiable, Codable, Sendable, Equatable {
     var collection: BaseItem? = nil
     /// The kind of line written under the title once the row's filled.
     var line: RowLine.Kind? = nil
-    /// A spotlight (`Spotlight`): the id of the row below whose film it shows.
-    var spotlight: String? = nil
     /// A music row: the page of albums or artists "View all" opens.
     var musicGrid: MusicGrid? = nil
 
@@ -75,6 +70,8 @@ final class HomeModel {
     func load(_ session: UserSession, usage: [String: Double] = [:], hidden: Set<String> = [], continueWatching: ContinueWatchingFilter = .init(),
               collections: BaseItem? = nil) async {
         let key = "home-\(session.id)"
+        shelves.cacheKey = "home-lines-\(session.id)"
+        await shelves.restore()
         if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key), !cached.isEmpty {
             BlurHashCache.shared.prewarm(cached.flatMap(\.items))
             sections = cached
@@ -124,7 +121,7 @@ final class HomeModel {
                     let sameKind = libraries.filter { $0.collectionType == row.lib.collectionType }.count > 1
                     let title = row.kind.title + (sameKind ? " · \(row.lib.name ?? "")" : "")
                     let id = "latest-\(row.kind == .movies ? "movies" : row.kind == .shows ? "tvshows" : "episodes")-\(row.lib.id)"
-                    var s = BrowseSection(id: id, title: title, items: arrivals.map(\.card), style: .landscape, scrolls: true, library: row.lib.name)
+                    var s = BrowseSection(id: id, title: title, items: arrivals.map(\.card), style: .landscape, library: row.lib.name)
                     s.arrivals = arrivals
                     s.arrivalsSpec = ArrivalsSpec(kind: row.kind, libraryId: row.lib.id, title: title)
                     return (i, s)
@@ -138,16 +135,16 @@ final class HomeModel {
         var sections: [BrowseSection] = []
         // Not played lately, or removed: Settings → Keep in Continue Watching.
         let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
-        if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .landscape, scrolls: true, total: resumeItems.count)) }
+        if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .landscape, total: resumeItems.count)) }
         let nextItems = (try? await nextUp.items) ?? []
         // The shows' posters, big: what's next is a show, not an episode's name.
-        if !nextItems.isEmpty { sections.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, scrolls: true, total: nextItems.count)) }
+        if !nextItems.isEmpty { sections.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count)) }
         sections += latest.filter { !$0.items.isEmpty }
         // Playlists (video ones: music doesn't play here), after what's new.
         for lib in (try await views.items).filter({ $0.collectionType == "playlists" && !hidden.contains($0.id) }) {
             let list = (try? await Playlists.list(library: lib.id, client: client)) ?? []
             guard !list.isEmpty else { continue }
-            var s = BrowseSection(id: "playlists-\(lib.id)", title: lib.name ?? "Playlists", items: list, style: .landscape, scrolls: true, total: list.count, library: lib.name)
+            var s = BrowseSection(id: "playlists-\(lib.id)", title: lib.name ?? "Playlists", items: list, style: .landscape, total: list.count, library: lib.name)
             s.subtitle = Playlists.lede(list)
             s.playlistsLibrary = lib
             sections.append(s)
@@ -191,9 +188,6 @@ final class FocusTracker {
         }
     }
 
-    func seed(_ item: BaseItem?) {
-        if featured == nil { featured = item }
-    }
 }
 
 extension EnvironmentValues {
@@ -230,93 +224,89 @@ private struct OnFocused: ViewModifier {
     }
 }
 
-/// Hero + backdrop bound to the tracker: the only views that re-render on focus moves.
-private struct BackgroundOnly: View {
-    @Environment(\.theme) private var theme
-    var body: some View { theme.backgroundGradient.ignoresSafeArea() }
-}
-
-struct TrackedBackdrop: View {
-    let tracker: FocusTracker
-    /// `-perfNoBackdrop`: the theme background only (device measurements).
-    private static let off = ProcessInfo.processInfo.arguments.contains("-perfNoBackdrop")
-    var body: some View {
-        // A wash of the focused item's colours, not its backdrop: no image
-        // decoded and faded in at every focus move (the detail page has it).
-        if Self.off { BackgroundOnly() } else { ColorWash(tracker.featured) }
-    }
-}
-
-struct TrackedHero: View {
-    let tracker: FocusTracker
-    var body: some View { HeroInfo(item: tracker.featured) }
-}
-
+/// Home: a few rows of what you'd act on now (your queue, Continue
+/// Watching, Next Up), then Discover — everything else, a line each, opening
+/// that set as a grid. Built from the primitives only (see `Page`).
 struct HomeView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.theme) private var theme
     @Environment(\.openURL) private var openURL
     @State private var model = HomeModel()
     @State private var tracker = FocusTracker()
-    @FocusState private var firstCardFocused: Bool
+    @FocusState private var firstFocused: Bool
 
     var body: some View {
-        let page = EditorialHome(sections: model.sections, userName: app.session?.account.userName, queue: app.queue.plan.entries.map(\.item))
-        // The pick's Play takes launch focus when there's a pick; the first card otherwise.
-        let pickLeads = !page.picks.isEmpty
-        ZStack(alignment: .top) {
-            TrackedBackdrop(tracker: tracker)
-            CollectionList(sections: page.sections + model.shelves.sections, firstCardFocus: pickLeads ? nil : $firstCardFocused, onNear: { id in
-                guard let client = app.session?.client else { return }
-                Task { await model.shelves.near(id, client: client) }
-            }, showsQueue: true) {
-                HomePickSection(picks: page.picks, playFocus: pickLeads ? $firstCardFocused : nil)
-                    .padding(.top, 10)
+        let page = EditorialHome(sections: model.sections, userName: app.session?.account.userName)
+        let rows = page.sections.filter(\.isActNow)
+        let discover = page.sections.filter { !$0.isActNow } + model.shelves.sections
+        let queueLeads = !app.queue.isEmpty
+        Page(nil) {
+            if queueLeads {
+                QueueSection(store: app.queue, firstCardFocus: $firstFocused)
             }
-            if model.localNetworkBlocked {
-                ContentUnavailableView {
-                    Label("Can’t Reach Your Server", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text("\(Brand.displayName) needs Local Network access to reach \(app.session?.server.name ?? "your server"). Turn it on in \(Platform.isMac ? "System Settings → Privacy & Security → Local Network" : "Settings → Privacy & Security → Local Network"), then try again.")
-                } actions: {
-                    if let url = LocalNetworkAccess.settingsURL { Button("Open Settings") { openURL(url) }.buttonStyle(.borderedProminent) }
-                    Button("Try Again") { Task { if let s = app.session { await model.load(s, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries, continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first) } } }
+            ForEach(rows) { section in
+                ShelfSection(section: section, firstCardFocus: !queueLeads && section.id == rows.first?.id ? $firstFocused : nil)
+                    .equatable()
+            }
+            if !discover.isEmpty {
+                PageSection("Discover", identifier: "home.discover") {
+                    LineList(discover) { section in
+                        DiscoverLine(section: section) { id in near(id) }
+                            .modifier(FirstFocus(binding: !queueLeads && rows.isEmpty && section.id == discover.first?.id ? $firstFocused : nil))
+                    }
                 }
-            } else if let error = model.error {
-                ContentUnavailableView("Can’t Reach Your Server", systemImage: "wifi.exclamationmark", description: Text(error))
-            } else if model.sections.isEmpty && model.loadedOnce {
-                ContentUnavailableView("Your Libraries Are Empty", systemImage: "film.stack")
             }
+            status
         }
         .environment(\.focusTracker, tracker)
         .task {
             tracker.onDwell = { [app] item in Self.prefetch(item, app: app) }
-            if let session = app.session { await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries, continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first) }
+            await reload()
             app.queue.candidates = model.sections.first { $0.id == "nextup" }?.items ?? []
-            tracker.seed(EditorialHome.picks(model.sections, queue: app.queue.plan.entries.map(\.item)).first?.item ?? model.sections.first?.items.first)
         }
         // Something marked watched: Continue Watching and Next Up move on.
-        .onChange(of: app.contentChanges) { _, _ in
-            Task { if let session = app.session { await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries, continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first) } }
+        .onChange(of: app.contentChanges) { _, _ in Task { await reload() } }
+        .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "home")
+    }
+
+    private func reload() async {
+        guard let session = app.session else { return }
+        await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries,
+                         continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first)
+    }
+
+    private func near(_ id: String) {
+        guard let client = app.session?.client else { return }
+        Task { await model.shelves.near(id, client: client) }
+    }
+
+    @ViewBuilder private var status: some View {
+        if model.localNetworkBlocked {
+            ContentUnavailableView {
+                Label("Can’t Reach Your Server", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("\(Brand.displayName) needs Local Network access to reach \(app.session?.server.name ?? "your server"). Turn it on in \(Platform.isMac ? "System Settings → Privacy & Security → Local Network" : "Settings → Privacy & Security → Local Network"), then try again.")
+            } actions: {
+                if let url = LocalNetworkAccess.settingsURL { Button("Open Settings") { openURL(url) }.buttonStyle(.borderedProminent) }
+                Button("Try Again") { Task { await reload() } }
+            }
+        } else if let error = model.error {
+            ContentUnavailableView("Can’t Reach Your Server", systemImage: "wifi.exclamationmark", description: Text(error))
+        } else if model.sections.isEmpty && model.loadedOnce {
+            ContentUnavailableView("Your Libraries Are Empty", systemImage: "film.stack")
         }
-        .claimsLaunchFocus($firstCardFocused, ready: !model.sections.isEmpty, key: "home")
-        .hidesNavigationBar()
     }
 }
 
-/// Home's words: the fetched sections, retitled and described by `Editorial`,
-/// and the pick that leads the page (`HomePicks`).
+/// Home's words: the fetched sections, retitled and described by `Editorial`.
 struct EditorialHome {
     let copy: Editorial
     let sections: [BrowseSection]
-    let picks: [HomePicks.Pick]
 
-    init(sections raw: [BrowseSection], userName: String?, queue: [BaseItem] = [], now: Date = .now) {
+    init(sections raw: [BrowseSection], userName: String?, now: Date = .now) {
         func items(_ prefix: String) -> [BaseItem] { raw.filter { $0.id.hasPrefix(prefix) }.flatMap(\.items) }
         let copy = Editorial(now: now, userName: userName, inProgress: items("resume"), nextUp: items("nextup"),
                              recentMovies: items("latest-movies"), recentShows: items("latest-tvshows"))
         self.copy = copy
-        picks = Self.picks(raw, queue: queue, now: now)
         sections = raw.map { section in
             var s = section
             let words: Editorial.Copy
@@ -335,14 +325,6 @@ struct EditorialHome {
             s.subtitle = words.subtitle
             return s
         }
-    }
-}
-
-extension EditorialHome {
-    /// From the rows Home already loaded: no requests of its own.
-    static func picks(_ raw: [BrowseSection], queue: [BaseItem], now: Date = .now) -> [HomePicks.Pick] {
-        func items(_ prefix: String) -> [BaseItem] { raw.filter { $0.id.hasPrefix(prefix) }.flatMap(\.items) }
-        return HomePicks.make(now: now, queue: queue, inProgress: items("resume"), nextUp: items("nextup"))
     }
 }
 
@@ -396,97 +378,6 @@ extension View {
 }
 
 
-/// The focused title's logo. Moving between titles, the logo's box resizes
-/// to the new one's shape while the two crossfade, each drawn at its own
-/// size — and the old one stays until the new one has loaded, so there's no
-/// empty frame and no image drawn in the wrong box (the old flicker).
-struct HeroLogo: View {
-    let item: BaseItem
-    /// The most room it gets (it shrinks to the logo's shape inside).
-    var box: CGSize = Self.box
-    @Environment(\.jellyfin) private var client
-    @Environment(\.displayScale) private var scale
-    @State private var shown: (key: String, image: CGImage)?
-    static let box = CGSize(width: 520, height: 150)
-
-    /// The TV's box, scaled for nearer screens.
-    static func box(for device: DesignSystem.Layout.Device) -> CGSize {
-        switch device {
-        case .tv: box
-        case .mac, .pad: CGSize(width: 340, height: 100)
-        case .phone: CGSize(width: 240, height: 72)
-        }
-    }
-
-    private var request: ImageRequest? {
-        guard let client, let source = ArtworkSource.resolve(item, .logo) else { return nil }
-        return source.request(client: client, pixelWidth: Int(box.width * scale))
-    }
-
-    /// The logo fitted into the box (the box shrinks to it).
-    private func fitted(_ image: CGImage) -> CGSize {
-        let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
-        let width = min(box.width, box.height * aspect)
-        return CGSize(width: width, height: width / aspect)
-    }
-
-    var body: some View {
-        let size = shown.map { fitted($0.image) } ?? box
-        ZStack(alignment: .bottomLeading) {
-            if let shown {
-                Image(decorative: shown.image, scale: scale)
-                    .resizable()
-                    .scaledToFit()
-                    .id(shown.key)
-                    .transition(.opacity)
-            }
-        }
-        .frame(width: size.width, height: size.height, alignment: .bottomLeading)
-        .frame(width: box.width, height: box.height, alignment: .bottomLeading)
-        .task(id: request?.key) {
-            guard let request, shown?.key != request.key else { return }
-            var image = ImagePipeline.shared.cachedImage(for: request)
-            if image == nil { image = try? await ImagePipeline.shared.image(for: request) }
-            guard let image, !Task.isCancelled else { return }
-            withAnimation(.smooth(duration: 0.35)) { shown = (request.key, image) }
-        }
-    }
-}
-
-/// Logo/title + metadata + overview for the focused item.
-struct HeroInfo: View {
-    let item: BaseItem?
-    @Environment(\.theme) private var theme
-    @Environment(\.hideSpoilers) private var hideSpoilers
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Spacer(minLength: 0)
-            if let item {
-                if ArtworkSource.resolve(item, .logo) != nil {
-                    HeroLogo(item: item)
-                } else {
-                    Text(item.kind == .episode ? item.seriesName ?? "" : item.name ?? "")
-                        .font(.system(size: Layout.pageTitle, weight: .bold))
-                        .foregroundStyle(theme.primaryText)
-                        .lineLimit(2)
-                }
-                MetadataLine(item: item)
-                if let overview = item.overview {
-                    Text(overview)
-                        .font(.detailText)
-                        .foregroundStyle(theme.secondaryText)
-                        .lineLimit(3)
-                        .spoilerBlur(item.spoils(hidingSpoilers: hideSpoilers))
-                        .frame(maxWidth: 1000, alignment: .leading)
-                }
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: item?.id)
-        .padding(.bottom, 36)       // breathing room above the first row
-    }
-}
-
 struct MetadataLine: View {
     let item: BaseItem
     @Environment(\.theme) private var theme
@@ -527,6 +418,7 @@ extension BaseItem {
 extension AppModel {
     /// What Select on a card does, everywhere.
     func select(_ item: BaseItem, navigate: NavigateAction) {
+        if audiobooks[item.id] != nil { navigate(.audiobook(item.id)); return }
         switch item.kind {
         case .musicAlbum, .musicArtist, .audio: openMusic(item, navigate: navigate)
         default: if item.playsOnSelect { play(item) } else { navigate(.item(item)) }
@@ -578,9 +470,7 @@ struct ItemContextMenu: View {
     }
 }
 
-/// `-benchmark`: animate through every shelf, down and back up, once,
-/// with the hitch monitor scoring every frame. Results go to the log (and
-/// the HUD) so `scripts/benchmark.sh` can collect them.
+/// Frame timing for the benches (the hitch monitor's scores, to the log).
 @MainActor
 enum Benchmark {
     /// The frame summary to the trace (the Mac's container can't be read
@@ -591,32 +481,6 @@ enum Benchmark {
         TraceFile.write("benchmark", "\(what): \(f.count) frames, p50 \(ms(f.p50)) ms, p95 \(ms(f.p95)) ms, max \(ms(f.max)) ms")
     }
 
-    static func scroll(through ids: [String], select: (String) -> Void) async {
-        try? await Task.sleep(for: .milliseconds(500))  // let launch settle
-        Metrics.shared.reset()
-        HitchMonitor.shared.start()
-        HitchMonitor.shared.resetTotals()
-        Perf.logger("benchmark").info("benchmark start: \(ids.count, privacy: .public) shelves, monitor running \(HitchMonitor.shared.isRunning, privacy: .public)")
-        for _ in 0..<1 {                                 // one pass: < 10 s total
-            for id in ids + ids.reversed() {
-                HitchMonitor.shared.noteActivity()
-                Perf.logger("benchmark").info("scroll → \(id, privacy: .public)")
-                select(id)
-                try? await Task.sleep(for: .milliseconds(600))
-                // The view's task restarts when rows reload; a cancelled run
-                // must not report (it would race through with no sleeps).
-                if Task.isCancelled { return }
-            }
-        }
-        Perf.logger("benchmark").info("benchmark end: \(Metrics.shared.summary(.frameTime)?.count ?? 0, privacy: .public) frames scored")
-        Self.traceFrames("scroll")
-        let json = Metrics.shared.snapshotJSON()
-        // To a file: os_log truncates messages past ~1 KB, and the snapshot
-        // is bigger than that. scripts/benchmark.sh reads it from the container.
-        let url = PerfRecorder.shared.latestURL.deletingLastPathComponent().appending(path: "benchmark.json")
-        try? Data(json.utf8).write(to: url, options: .atomic)
-        Perf.logger("benchmark").info("BENCHMARK written \(url.path, privacy: .public)")
-    }
 }
 
 // MARK: - Navigation plumbing

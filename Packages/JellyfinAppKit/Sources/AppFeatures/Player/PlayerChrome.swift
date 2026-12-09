@@ -704,8 +704,7 @@ private struct UpNextRow: View {
         if list.count <= 4 {
             tiles(list).frame(maxWidth: .infinity)
         } else {
-            ScrollView(.horizontal) { tiles(list) }
-                .tvScrollClipDisabled()
+            ScrollingControlRow { tiles(list) }
         }
     }
 

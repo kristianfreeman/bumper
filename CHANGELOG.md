@@ -7,6 +7,17 @@ TestFlight.
 
 ## Unreleased
 
+- Home and the libraries are quicker and calmer: what you'd carry on with
+  (Queue, Continue Watching, Next Up) stays as rows, and everything else is
+  a Discover list — Because You Watched, what's new, genres, collections,
+  the decades, Highest Rated — a line each with three of its posters and a
+  line about it, opening the whole set as a grid. Many more ideas fit on a
+  screen, and the lines show at once on the next launch.
+- A library opens on All Movies (or All Shows), A to Z with its filters,
+  then its Discover lines. Music, audiobooks, search, downloads, playlists,
+  people and your profile are built the same way, on every device.
+- The spotlight and the background that changed colour with focus are
+  gone; nothing on a page you scroll draws a shadow or a blur.
 - Music: your Jellyfin music libraries get a tab, with albums, artists and
   genres. Songs play back to back with no gap between them, so live albums
   and mixes run straight through. Shuffle, Repeat, Play Next, Add to Queue,

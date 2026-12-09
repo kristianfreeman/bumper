@@ -184,36 +184,16 @@ struct ArrivalsPage: View {
     @State private var arrivals: [Arrival]?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(spec.title).font(.system(size: Layout.pageTitleSmall, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let arrivals, let lede = Arrivals.lede(spec.kind, arrivals) {
-                        Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText).transition(.opacity)
-                    }
-                }
-                let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
-                let cardWidth = Layout.cardWidth(width, columns: columns)
-                ForEach(Arrivals.buckets(arrivals ?? []), id: \.title) { bucket in
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text(bucket.title).font(.sectionTitle).foregroundStyle(theme.primaryText)
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
-                                  alignment: .leading, spacing: Layout.shelfSpacing + 8) {
-                            ForEach(bucket.arrivals) { ArrivalCard(arrival: $0, width: cardWidth) }
-                        }
-                    }
-                    .tvFocusSection()
-                }
-                if arrivals?.isEmpty == true {
-                    Text("Nothing new yet.").font(.detailText).foregroundStyle(theme.secondaryText)
+        Page(spec.title, lede: arrivals.flatMap { Arrivals.lede(spec.kind, $0) }, small: true) {
+            ForEach(Arrivals.buckets(arrivals ?? []), id: \.title) { bucket in
+                PageSection(bucket.title) {
+                    CardGrid(.wide, bucket.arrivals) { ArrivalCard(arrival: $0, width: $1) }
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 50)
+            if arrivals?.isEmpty == true {
+                Text("Nothing new yet.").font(.detailText).foregroundStyle(theme.secondaryText)
+            }
         }
-        .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
         .animation(.easeOut(duration: 0.2), value: arrivals)
         .task {
             guard let client = app.session?.client else { return }

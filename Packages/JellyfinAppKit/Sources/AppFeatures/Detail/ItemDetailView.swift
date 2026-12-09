@@ -170,19 +170,26 @@ struct ItemDetailView: View {
                         episodesRow
                     }
                     if !model.extras.isEmpty {
-                        Shelf("Extras", items: model.extras, style: .landscape) { extra in
-                            LandscapeCard(extra, kind: .still, caption: Extras.caption(extra)) { app.play(extra) }
-                                .accessibilityIdentifier("extra.\(extra.id)")
+                        PageSection("Extras") {
+                            CardRow(.wide, model.extras) { extra, width in
+                                LandscapeCard(extra, width: width, kind: .still, caption: Extras.caption(extra)) { app.play(extra) }
+                                    .accessibilityIdentifier("extra.\(extra.id)")
+                            }
                         }
+                        .padding(.horizontal, Layout.horizontalMargin)
                     }
                     if let people = item.people, !people.isEmpty {
                         CastShelf(people: Array(people.prefix(24)))
+                            .padding(.horizontal, Layout.horizontalMargin)
                     }
                     if !model.similar.isEmpty {
-                        Shelf("More Like This", items: model.similar) { s in
-                            PosterCard(s) { app.select(s, navigate: navigate) }
-                                .contextMenu { ItemContextMenu(item: s) }
+                        PageSection("More Like This") {
+                            CardRow(.poster, model.similar) { s, width in
+                                PosterCard(s, width: width) { app.select(s, navigate: navigate) }
+                                    .contextMenu { ItemContextMenu(item: s) }
+                            }
                         }
+                        .padding(.horizontal, Layout.horizontalMargin)
                     }
                 }
                 .padding(.bottom, 80)
@@ -317,8 +324,7 @@ struct ItemDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let target = model.playTarget { WidePlayButton(title: playLabel(target), target: target, focus: $playFocused) { start(target) } }
                 // Bigger than the TV's, scaled: in a row that scrolls sideways if it has to.
-                ScrollView(.horizontal, showsIndicators: false) { secondaryRow(item, size: .large) }
-                    .scrollClipDisabled()
+                ScrollingControlRow { secondaryRow(item, size: .large) }
             }
             .padding(.top, 6)
             .environment(\.pillCaptions, true)
@@ -452,42 +458,32 @@ struct ItemDetailView: View {
     /// moving along the row moves the bar; picking a season jumps the row.
     private var episodesRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SeasonBar(seasons: model.seasons, selected: model.selectedSeason) { season in
-                model.selectedSeason = season.id
-                if let first = model.episodes(in: season.id).first {
-                    jumping = season.id
+            TabStrip(model.seasons.map { TabStrip.Tab(id: $0.id, title: $0.name ?? "Season", identifier: "season.\($0.indexNumber ?? 0)") },
+                     selected: model.selectedSeason) { id in
+                model.selectedSeason = id
+                if let first = model.episodes(in: id).first {
+                    jumping = id
                     withAnimation(.smooth(duration: 0.4)) { episodeScroll = first.id }
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: Layout.cardSpacing) {
-                    ForEach(model.episodes) { ep in
-                        LandscapeCard(ep, kind: .still) { app.play(ep) }
-                            .contextMenu { ItemContextMenu(item: ep) }
-                            .onFocused {
-                                fromEpisodes = true
-                                model.selectedEpisode = ep
-                                if let season = ep.seasonId, season != model.selectedSeason { model.selectedSeason = season }
-                            }
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.vertical, 28)
-            }
-            .rowInMargins()                                   // a jump lands inside the margin
-            .scrollPosition(id: $episodeScroll, anchor: .leading)
-            .scrollIndicators(.hidden)
             // Touch and the Mac: the first episode in view says which season
             // you're in (the TV says it by focus). A jump's passing seasons don't.
-            .onScrollTargetVisibilityChange(idType: BaseItem.ID.self, threshold: 0.6) { visible in
+            CardRow(.wide, model.episodes, position: $episodeScroll, onVisible: { visible in
                 guard !Platform.isTV, let first = visible.first, let ep = model.episodes.first(where: { $0.id == first }), let season = ep.seasonId else { return }
                 if let target = jumping { if season == target { jumping = nil }; return }
                 if season != model.selectedSeason { model.selectedSeason = season }
+            }) { ep, width in
+                LandscapeCard(ep, width: width, kind: .still) { app.play(ep) }
+                    .contextMenu { ItemContextMenu(item: ep) }
+                    .onFocused {
+                        fromEpisodes = true
+                        model.selectedEpisode = ep
+                        if let season = ep.seasonId, season != model.selectedSeason { model.selectedSeason = season }
+                    }
             }
             .onChange(of: model.episodes.map(\.id)) { _, _ in episodeScroll = model.selectedEpisode?.id }
-            .tvFocusSection()
         }
+        .padding(.horizontal, Layout.horizontalMargin)
     }
 
     private func toggleWatched() {
@@ -509,25 +505,21 @@ struct ItemDetailView: View {
 struct CastShelf: View {
     let people: [Person]
     @Environment(\.navigate) private var navigate
-    @Environment(\.theme) private var theme
+
+    /// A person in their place on the list (someone who directed and acted
+    /// in it is listed twice).
+    private struct Place: Identifiable {
+        let id: Int
+        let person: Person
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Cast & Crew").font(.headline).foregroundStyle(theme.secondaryText).padding(.horizontal, Layout.horizontalMargin)
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: Layout.cardSpacing) {
-                    // By place: someone who directed and acted in it is listed twice.
-                    ForEach(Array(people.enumerated()), id: \.offset) { _, person in
-                        PersonCard(person) { navigate(.person(person)) }
-                            .accessibilityIdentifier("person.\(person.id)")
-                    }
-                }
-                .padding(.vertical, 28)
+        PageSection("Cast & Crew") {
+            CardRow(.portrait, people.enumerated().map { Place(id: $0.offset, person: $0.element) }) { place, _ in
+                PersonCard(place.person) { navigate(.person(place.person)) }
+                    .accessibilityIdentifier("person.\(place.person.id)")
             }
-            .rowInMargins()
-            .scrollIndicators(.hidden)
         }
-        .tvFocusSection()
     }
 }
 
@@ -594,41 +586,6 @@ struct TrackPicker: View {
     }
 }
 
-/// The title as the show's logo where there is one, else in type — sized
-/// to the page: never wider than it, so nothing lays out past the screen's
-/// edge while the image arrives.
-private struct TitleArt: View {
-    let item: BaseItem
-    /// A series page's: smaller, above the episode it describes.
-    let small: Bool
-    @Environment(\.pageWidth) private var pageWidth
-    @Environment(\.theme) private var theme
-
-    private var box: CGSize {
-        let tv = small ? CGSize(width: 440, height: 130) : CGSize(width: 640, height: 200)
-        let scale: CGFloat = switch Layout.device { case .tv: 1; case .mac: 0.7; case .pad: 0.75; case .phone: 0.55 }
-        let width = min((tv.width * scale).rounded(), (pageWidth * 0.8).rounded())
-        return CGSize(width: width, height: (tv.height * scale).rounded())
-    }
-
-    private var fontSize: CGFloat {
-        let tv: CGFloat = small ? 52 : 72
-        return switch Layout.device { case .tv: tv; case .mac: tv * 0.62; case .pad: tv * 0.66; case .phone: small ? 24 : 30 }
-    }
-
-    var body: some View {
-        if ArtworkSource.resolve(item, .logo) != nil && item.kind != .episode {
-            Artwork(item: item, kind: .logo, width: box.width, contentMode: .fit)
-                .frame(width: box.width, height: box.height, alignment: .bottomLeading)
-        } else {
-            Text(item.name ?? "")
-                .font(.system(size: fontSize, weight: .bold))
-                .foregroundStyle(theme.primaryText)
-                .lineLimit(small ? 1 : 2)
-                .minimumScaleFactor(0.8)
-        }
-    }
-}
 
 /// An iPhone's backdrop: a band of the art across the top (under the
 /// status bar) that fades into the page, instead of the whole screen.
@@ -695,75 +652,6 @@ private struct WidePlayButton: View {
     }
 }
 
-/// The seasons, as the top nav shows its tabs: the season you're in lit,
-/// focus (the TV) white.
-struct SeasonBar: View {
-    let seasons: [BaseItem]
-    let selected: String?
-    let pick: (BaseItem) -> Void
-    @Environment(\.theme) private var theme
-
-    /// The seasons in their capsule, as wide as they need; more than fit
-    /// (35 seasons of a long-runner) scroll inside it, the capsule ending
-    /// at the page's margin and the selected one kept in view.
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            tabs.padding(Platform.isTV ? 8 : 4)
-                .background(theme.primaryText.opacity(0.08), in: .capsule)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    tabs.padding(Platform.isTV ? 8 : 4)
-                }
-                .scrollIndicators(.hidden)
-                .background(theme.primaryText.opacity(0.08), in: .capsule)
-                .clipShape(.capsule)
-                .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
-                .onChange(of: selected) { _, now in
-                    guard let now else { return }
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(now, anchor: .center) }
-                }
-            }
-        }
-        .padding(.vertical, Platform.isTV ? 12 : 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .tvFocusSection()
-        .animation(.spring(duration: 0.3, bounce: 0.12), value: selected)
-    }
-
-    private var tabs: some View {
-        HStack(spacing: Platform.isTV ? 6 : 2) {
-            ForEach(seasons) { season in
-                Button { pick(season) } label: { SeasonTab(title: season.name ?? "Season", selected: selected == season.id) }
-                    .buttonStyle(PillButtonStyle())
-                    .id(season.id)
-                    .accessibilityIdentifier("season.\(season.indexNumber ?? 0)")
-                    .accessibilityAddTraits(selected == season.id ? .isSelected : [])
-            }
-        }
-    }
-}
-
-private struct SeasonTab: View {
-    let title: String
-    let selected: Bool
-    @Environment(\.isFocused) private var focused
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        Text(title)
-            .font(Platform.isTV ? .callout.weight(.semibold) : .subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, Platform.isTV ? 28 : 14)
-            .padding(.vertical, Platform.isTV ? 12 : 7)
-            .foregroundStyle(focused ? Color.black : selected ? theme.primaryText : theme.secondaryText)
-            .background {
-                if focused { Capsule().fill(.white) } else if selected { Capsule().fill(theme.primaryText.opacity(0.16)) }
-            }
-            .scaleEffect(focused ? 1.06 : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.15), value: focused)
-            .contentShape(.capsule)
-    }
-}
 
 extension MediaSource {
     /// "4K", "DOLBY VISION", "5.1", "CC": what the file is, for the detail page and the player.

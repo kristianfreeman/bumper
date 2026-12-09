@@ -127,46 +127,48 @@ struct YouPage: View {
     @Environment(\.navigate) private var navigate
     @Environment(\.theme) private var theme
 
+    /// A line of the page: where it goes.
+    private struct Place: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let action: () -> Void
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                Button { navigate(.profile) } label: {
-                    HStack(spacing: 16) {
-                        UserAvatar(size: 64).environment(app)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(app.session?.account.userName ?? "You").font(.title2.bold()).foregroundStyle(theme.primaryText)
-                            Text("Your profile").font(.subheadline).foregroundStyle(theme.secondaryText)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.7))
+        var places: [Place] = []
+        if app.downloads != nil { places.append(Place(id: "downloads", title: "Downloads", symbol: "arrow.down.circle") { navigate(.downloads) }) }
+        places.append(Place(id: "settings", title: "Settings", symbol: "gearshape") { navigate(.settings("root")) })
+        if app.accounts.accounts.count > 1 {
+            places.append(Place(id: "switch", title: "Switch User", symbol: "person.2") { app.switchToNextAccount() })
+        }
+        return Page(nil) {
+            Button { navigate(.profile) } label: {
+                HStack(spacing: 16) {
+                    UserAvatar(size: 64).environment(app)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.session?.account.userName ?? "You").font(.title2.bold()).foregroundStyle(theme.primaryText)
+                        Text("Your profile").font(.subheadline).foregroundStyle(theme.secondaryText)
                     }
-                    .contentShape(.rect)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.7))
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("you.profile")
-                VStack(spacing: 0) {
-                    if app.downloads != nil {
-                        MusicListRow(title: "Downloads", symbol: "arrow.down.circle") { navigate(.downloads) }
-                    }
-                    MusicListRow(title: "Settings", symbol: "gearshape") { navigate(.settings("root")) }
-                    if app.accounts.accounts.count > 1 {
-                        MusicListRow(title: "Switch User", symbol: "person.2") { app.switchToNextAccount() }
-                    }
-                }
-                if !libraries.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Libraries").font(.sectionTitle).foregroundStyle(theme.primaryText)
-                        ForEach(libraries) { library in
-                            MusicListRow(title: library.name ?? "Library", symbol: LibraryIcon.symbol(for: library)) { navigate(.library(library)) }
-                        }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("you.profile")
+            LineList(places) { place in
+                Line(place.title, leading: .symbol(place.symbol)) { place.action() }
+                    .accessibilityIdentifier("you.\(place.id)")
+            }
+            if !libraries.isEmpty {
+                PageSection("Libraries") {
+                    LineList(libraries) { library in
+                        Line(library.name ?? "Library", leading: .symbol(LibraryIcon.symbol(for: library))) { navigate(.library(library)) }
                     }
                 }
             }
-            .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.vertical, 24)
         }
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
     }
 }
 

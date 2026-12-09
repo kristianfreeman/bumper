@@ -24,6 +24,13 @@ is made for all of them, in the same change:
 
 ## Layout
 
+- Screens are built from the UI primitives in
+  `DesignSystem/Primitives` (`Page`, `PageSection`, `Line`, `LineList`,
+  `CardGrid`, `CardRow`, `Masthead`, …), whose sizes are set per device
+  there. `scripts/ui-lint.py` enforces it (no raw lazy grids or sideways
+  rows, shadows, blurs, `GeometryReader`, raw font sizes or per-device
+  numbers in a screen) and runs before `scripts/test.sh fast`. A new need
+  is a new primitive, not a one-off; its README says why and how.
 - Pages read their width from `@Environment(\.pageWidth)` (set around every
   page by the shared navigation stack and each tab). Never measure a page
   from its own content or keep its width as state.

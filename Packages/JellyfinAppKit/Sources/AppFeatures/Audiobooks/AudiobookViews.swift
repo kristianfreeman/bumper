@@ -51,38 +51,34 @@ final class AudiobookLibraryModel {
     }
 }
 
+/// The audiobooks: what you're still listening to as a row, then a list —
+/// recently added, all of them, each author with several — each opening
+/// its books as covers.
 struct AudiobookLibraryView: View {
     let libraries: [BaseItem]
     @Environment(AppModel.self) private var app
     @State private var model = AudiobookLibraryModel()
-    @State private var tracker = FocusTracker()
-    @FocusState private var firstCardFocused: Bool
+    @FocusState private var firstFocused: Bool
 
     var body: some View {
-        ZStack(alignment: .top) {
-            TrackedBackdrop(tracker: tracker)
-            CollectionList(sections: model.sections, firstCardFocus: $firstCardFocused) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Audiobooks").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(.white)
-                    if let lede = model.lede { Text(lede).font(.pageLede).foregroundStyle(.white.opacity(0.75)) }
-                }
-                .padding(.top, 20)
+        let listening = model.sections.first { $0.id == "listening" }
+        let discover = model.sections.filter { $0.id != "listening" }
+        Page("Audiobooks", lede: model.lede) {
+            if let player = app.audiobook { NowPlayingPill(player: player) { app.showsAudiobook = true } }
+        } content: {
+            if let listening {
+                ShelfSection(section: listening, firstCardFocus: $firstFocused).equatable()
             }
-            if let player = app.audiobook {
-                NowPlayingPill(player: player) { app.showsAudiobook = true }
-                    .frame(maxWidth: .infinity, alignment: .topTrailing)
-                    .padding(.trailing, Layout.horizontalMargin)
-                    .padding(.top, 20)
+            LineList(discover) { section in
+                DiscoverLine(section: section)
+                    .modifier(FirstFocus(binding: listening == nil && section.id == discover.first?.id ? $firstFocused : nil))
             }
         }
-        .environment(\.focusTracker, tracker)
         .task {
             guard let client = app.session?.client else { return }
             await model.load(libraries: libraries, client: client, app: app)
-            tracker.seed(model.sections.first?.items.first)
         }
-        .claimsLaunchFocus($firstCardFocused, ready: !model.sections.isEmpty, key: "books")
-        .hidesNavigationBar()
+        .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "books")
     }
 }
 
