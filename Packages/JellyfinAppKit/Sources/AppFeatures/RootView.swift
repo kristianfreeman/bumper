@@ -202,7 +202,7 @@ struct MainTabView: View {
     /// Books libraries found to hold audiobooks (nil: not asked yet).
     @State private var audiobookLibraries: Set<String>?
     @State private var selection = "home"
-    #if os(tvOS)
+    #if os(tvOS) || os(iOS)
     /// Your picture for the tab bar, round, drawn once it's loaded.
     @State private var profileIcon: UIImage?
     #endif
@@ -238,6 +238,7 @@ struct MainTabView: View {
         tabs
             .castBar(cast)
             .task { await loadLibraries() }
+            .task(id: session.account.imageTag) { if Self.phone { profileIcon = await ProfileIcon.make(session: session) } }
             .onChange(of: app.settings.hiddenLibraries) { _, _ in reapply() }
             .task { await tabSwitchTest() }
         #endif
@@ -396,7 +397,23 @@ struct MainTabView: View {
                 } else if case .audiobooks = entry {
                     Tab("Audiobooks", systemImage: "headphones", value: "audiobooks") { tab("audiobooks") { page(for: "audiobooks") } }
                 } else if case .more = entry {
+                    #if os(iOS)
+                    if Self.phone {
+                        // An iPhone: your picture, opening your page (Downloads,
+                        // Settings, and the libraries without a tab).
+                        Tab(value: "more") { tab("more") { page(for: "more") } } label: {
+                            Label {
+                                Text(session.account.userName)
+                            } icon: {
+                                if let profileIcon { Image(uiImage: profileIcon) } else { Image(systemName: "person.crop.circle") }
+                            }
+                        }
+                    } else {
+                        Tab("More", systemImage: "square.grid.2x2", value: "more") { tab("more") { page(for: "more") } }
+                    }
+                    #else
                     Tab("More", systemImage: "square.grid.2x2", value: "more") { tab("more") { page(for: "more") } }
+                    #endif
                 }
             }
             if app.downloads != nil && !Self.placesInMenu {
@@ -485,7 +502,8 @@ struct MainTabView: View {
         // Most used first (Movies and TV Shows until there's history).
         let views = app.libraryUsage.ordered(views)
         app.libraries = views
-        let next = SidebarPlan(views: views, maxTabs: Self.libraryTabs, hidden: app.settings.hiddenLibraries, hasAudiobooks: hasAudiobooks)
+        var next = SidebarPlan(views: views, maxTabs: Self.libraryTabs, hidden: app.settings.hiddenLibraries, hasAudiobooks: hasAudiobooks)
+        if Self.phone { next = next.foldedForPhone() }
         if next != plan { plan = next }
         app.libraryPlan = next
         app.collectionLibraries = next.collections
@@ -500,7 +518,12 @@ struct MainTabView: View {
 
     /// Icons of a weight: tab bars fill them, and a filled TV or folder is a
     /// solid slab beside an open film strip (TV Shows looked lit).
-    private func icon(for view: BaseItem) -> String {
+    private func icon(for view: BaseItem) -> String { LibraryIcon.symbol(for: view) }
+}
+
+/// A library's symbol, by its kind.
+enum LibraryIcon {
+    static func symbol(for view: BaseItem) -> String {
         switch view.collectionType {
         case "movies": "film"
         case "tvshows": "play.tv"
@@ -526,7 +549,7 @@ extension View {
     }
 }
 
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 /// The tab bar's picture of you: your Jellyfin picture (else your initials),
 /// round, as an image the tab bar draws as it is (not as a template).
 @MainActor
@@ -577,7 +600,13 @@ struct PlacePage: View, Equatable {
                     if view.collectionType == "music" { MusicLibraryView(library: view) } else { LibraryView(library: view) }
                 }
                 else if case .audiobooks(let libraries) = entry, id == "audiobooks" { AudiobookLibraryView(libraries: libraries) }
-                else if case .more(let libraries) = entry, id == "more" { MoreLibrariesView(libraries: libraries) }
+                else if case .more(let libraries) = entry, id == "more" {
+                    #if os(iOS)
+                    if Layout.device == .phone { YouPage(libraries: libraries) } else { MoreLibrariesView(libraries: libraries) }
+                    #else
+                    MoreLibrariesView(libraries: libraries)
+                    #endif
+                }
             }
         }
     }

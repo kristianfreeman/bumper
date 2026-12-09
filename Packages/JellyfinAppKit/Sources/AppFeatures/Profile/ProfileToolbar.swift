@@ -1,3 +1,4 @@
+import JellyfinAPI
 import AppCore
 import Instrumentation
 import DesignSystem
@@ -55,6 +56,8 @@ struct ProfileToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) { CastButton() }
+        // An iPhone has you as a tab instead.
+        if Layout.device != .phone {
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
@@ -66,6 +69,7 @@ struct ProfileToolbar: ToolbarContent {
             .accessibilityIdentifier("profile.avatar")
         }
         .sharedBackgroundVisibility(.hidden)                   // the picture is the button
+        }
     }
 }
 
@@ -115,6 +119,57 @@ struct SidebarProfileHeader: ViewModifier {
         }
     }
 }
+/// An iPhone's tab with your picture: you, Downloads, Settings, and the
+/// libraries that have no tab — a list, as Settings is.
+struct YouPage: View {
+    let libraries: [BaseItem]
+    @Environment(AppModel.self) private var app
+    @Environment(\.navigate) private var navigate
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                Button { navigate(.profile) } label: {
+                    HStack(spacing: 16) {
+                        UserAvatar(size: 64).environment(app)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(app.session?.account.userName ?? "You").font(.title2.bold()).foregroundStyle(theme.primaryText)
+                            Text("Your profile").font(.subheadline).foregroundStyle(theme.secondaryText)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.7))
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("you.profile")
+                VStack(spacing: 0) {
+                    if app.downloads != nil {
+                        MusicListRow(title: "Downloads", symbol: "arrow.down.circle") { navigate(.downloads) }
+                    }
+                    MusicListRow(title: "Settings", symbol: "gearshape") { navigate(.settings("root")) }
+                    if app.accounts.accounts.count > 1 {
+                        MusicListRow(title: "Switch User", symbol: "person.2") { app.switchToNextAccount() }
+                    }
+                }
+                if !libraries.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Libraries").font(.sectionTitle).foregroundStyle(theme.primaryText)
+                        ForEach(libraries) { library in
+                            MusicListRow(title: library.name ?? "Library", symbol: LibraryIcon.symbol(for: library)) { navigate(.library(library)) }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Layout.horizontalMargin)
+            .padding(.vertical, 24)
+        }
+        .background(theme.backgroundGradient.ignoresSafeArea())
+        .hidesNavigationBar()
+    }
+}
+
 #else
 extension View {
     func profileToolbar(_ app: AppModel) -> some View { self }   // the TV pins it on each tab's page

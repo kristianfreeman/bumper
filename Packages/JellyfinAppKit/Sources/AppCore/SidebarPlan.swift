@@ -117,4 +117,30 @@ public struct SidebarPlan: Sendable, Equatable {
         libraries = views.map { Library(item: $0, placement: placement[$0.id] ?? .tab) }
     }
 
+    /// An iPhone's: `keep` library tabs, and always a last entry holding
+    /// the rest (the tab with your picture, where they're listed).
+    public func foldedForPhone(keep: Int = 2) -> SidebarPlan {
+        var out = self
+        let flat = entries.flatMap { entry -> [Entry] in
+            if case .more(let vs) = entry { return vs.map(Entry.library) }
+            return [entry]
+        }
+        let kept = Array(flat.prefix(keep))
+        let rest = flat.dropFirst(keep).flatMap { entry -> [BaseItem] in
+            switch entry {
+            case .library(let v): [v]
+            case .audiobooks(let vs): vs
+            case .more(let vs): vs
+            }
+        }
+        out.entries = kept + [.more(rest)]
+        let moved = Set(rest.map(\.id))
+        out.libraries = libraries.map { lib in
+            var lib = lib
+            if moved.contains(lib.id), lib.placement == .tab || lib.placement == .audiobooks { lib.placement = .more }
+            return lib
+        }
+        return out
+    }
+
 }

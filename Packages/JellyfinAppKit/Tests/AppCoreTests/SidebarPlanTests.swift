@@ -11,6 +11,17 @@ struct SidebarPlanTests {
         return v
     }
 
+    /// An iPhone: two library tabs, then the tab with your picture holding
+    /// the rest (always there, even with nothing else in it).
+    @Test func aPhoneKeepsTwoLibrariesAndPutsTheRestWithYou() {
+        let views = [Self.lib("Music", "music"), Self.lib("Movies", "movies"), Self.lib("Shows", "tvshows"), Self.lib("Videos", "homevideos")]
+        let phone = SidebarPlan(views: views, maxTabs: 3) { _ in false }.foldedForPhone()
+        #expect(phone.entries == [.library(views[0]), .library(views[1]), .more([views[2], views[3]])])
+        #expect(phone.libraries.first { $0.item.name == "Shows" }?.placement == .more)
+        let small = SidebarPlan(views: [views[0]], maxTabs: 3) { _ in false }.foldedForPhone()
+        #expect(small.entries == [.library(views[0]), .more([])])
+    }
+
     @Test func foldsARealServerIntoFourTabs() {
         // The library list that broke the sidebar on a real server.
         let views = [Self.lib("Audiobooks", "books"), Self.lib("Books", "books"), Self.lib("Collections", "boxsets"), Self.lib("Movies", "movies"),
