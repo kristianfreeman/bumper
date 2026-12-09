@@ -1,9 +1,9 @@
 import JellyfinAPI
 
-/// "View all" from a music row: every album, or every artist, in a
-/// library (or a genre of it).
+/// A whole list from the music library: every album, artist, song or genre
+/// in it (albums: of a genre), or the albums on this device.
 nonisolated struct MusicGrid: Hashable, Codable, Sendable {
-    enum Kind: String, Hashable, Codable, Sendable { case albums, artists }
+    enum Kind: String, Hashable, Codable, Sendable { case albums, artists, songs, genres, downloaded }
     var title: String
     var kind: Kind
     var libraryId: String

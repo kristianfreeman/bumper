@@ -19,6 +19,20 @@ extension OnScreen {
             page.snapshot("music-library")
         }
 
+        /// A phone reads music as lists (Apple Music's way): where to go,
+        /// then what's new; artists and genres are lists too.
+        @Test func aPhoneHasListsNotRowsOfCovers() async throws {
+            let phone = CGSize(width: 402, height: 874)
+            let page = Screen(route: "music:view-music", size: phone)
+            try await page.wait(for: "music.row.Artists")
+            try await page.wait(for: "music.row.Songs")
+            try await page.wait(for: "music.shuffleAll")
+            page.snapshot("music-phone-library")
+            try await page.press("music.row.Artists")
+            try await page.wait(for: "music.row.The Test Pattern")
+            page.snapshot("music-phone-artists")
+        }
+
         /// The point of the player: the next song is already loaded when this
         /// one ends, so it starts with no gap (muted: nothing is heard).
         @Test func anAlbumPlaysIntoItsNextSongAlreadyBuffered() async throws {

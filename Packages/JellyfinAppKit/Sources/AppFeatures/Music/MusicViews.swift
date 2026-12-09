@@ -95,7 +95,25 @@ struct MusicLibraryView: View {
     @State private var tracker = FocusTracker()
     @FocusState private var firstCardFocused: Bool
 
+    @Environment(\.pageWidth) private var width
+
     var body: some View {
+        Group {
+            if MusicLayout.isList(width) {
+                MusicLibraryList(library: library, model: model, shuffleAll: shuffleAll)
+            } else {
+                rows
+            }
+        }
+        .task {
+            guard let client = app.session?.client else { return }
+            await model.load(library: library, client: client, downloads: app.downloads)
+            tracker.seed(model.sections.first?.items.first)
+        }
+    }
+
+    /// TV, iPad and Mac: rows of covers.
+    private var rows: some View {
         ZStack(alignment: .top) {
             TrackedBackdrop(tracker: tracker)
             CollectionList(sections: model.sections, firstCardFocus: $firstCardFocused) {
@@ -116,11 +134,6 @@ struct MusicLibraryView: View {
             }
         }
         .environment(\.focusTracker, tracker)
-        .task {
-            guard let client = app.session?.client else { return }
-            await model.load(library: library, client: client, downloads: app.downloads)
-            tracker.seed(model.sections.first?.items.first)
-        }
         .claimsLaunchFocus($firstCardFocused, ready: !model.sections.isEmpty, key: "music")
         .hidesNavigationBar()
     }
@@ -149,15 +162,36 @@ struct MusicGridPage: View {
 
     var body: some View {
         let artists = grid.kind == .artists
-        let columns = artists ? Layout.columns(width, minWidth: Layout.castWidth + 20, max: 12)
-                              : Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
+        let list = MusicLayout.isList(width)
+        let columns = list ? 2
+            : artists ? Layout.columns(width, minWidth: Layout.castWidth + 20, max: 12)
+            : Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
         let cardWidth = Layout.cardWidth(width, columns: columns)
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(grid.title).font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
-                    if let total { Text("\(total.formatted()) \(grid.kind == .albums ? (total == 1 ? "album" : "albums") : (total == 1 ? "artist" : "artists")).").font(.pageLede).foregroundStyle(theme.secondaryText) }
+                    if let total { Text(MusicLayout.count(total, grid.kind)).font(.pageLede).foregroundStyle(theme.secondaryText) }
                 }
+                if grid.kind == .songs {
+                    SongList(songs: items, numbered: false, albumArtist: nil) { i in app.playMusic(items, start: i, from: grid.title) }
+                    if total.map({ items.count < $0 }) ?? false {
+                        ProgressView().frame(maxWidth: .infinity).onAppear { Task { await loadMore() } }
+                    }
+                } else if grid.kind == .genres || (artists && list) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            if grid.kind == .genres {
+                                MusicListRow(title: MusicGenre.name(item.name ?? "") ?? "") {
+                                    navigate(.musicGrid(MusicGrid(title: MusicGenre.name(item.name ?? "") ?? "", kind: .albums, libraryId: grid.libraryId, genre: item.name)))
+                                }
+                            } else {
+                                MusicListRow(title: item.name ?? "", leading: { ArtistThumb(artist: item) }) { app.openMusic(item, navigate: navigate) }
+                                    .contextMenu { MusicContextMenu(item: item) }
+                            }
+                        }
+                    }
+                } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
                           alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
                     ForEach(items) { item in
@@ -172,11 +206,13 @@ struct MusicGridPage: View {
                         .onAppear { if item.id == items.last?.id { Task { await loadMore() } } }
                     }
                 }
+                }
             }
             .padding(.horizontal, Layout.horizontalMargin)
             .padding(.vertical, Platform.isTV ? 60 : 20)
         }
         .tvScrollClipDisabled()
+        .background(theme.backgroundGradient.ignoresSafeArea())
         .task { await loadMore() }
         .hidesNavigationBar()
     }
@@ -189,6 +225,17 @@ struct MusicGridPage: View {
         switch grid.kind {
         case .artists:
             page = try? await client.albumArtists(parentId: grid.libraryId, limit: nil)       // one page: the server's list of names is light
+        case .genres:
+            page = (try? await client.genres(parentId: grid.libraryId)).map { p in
+                ItemsPage(items: p.items.filter { MusicGenre.name($0.name ?? "") != nil }, totalRecordCount: 0)
+            }
+        case .songs:
+            var q = ItemQuery(parentId: grid.libraryId, includeItemTypes: [.audio], sortBy: ["SortName"], limit: 200)
+            q.startIndex = items.count
+            page = try? await client.items(q)
+        case .downloaded:
+            let albums = MusicLibraryModel.albums(of: app.downloads?.songs ?? [])
+            page = ItemsPage(items: albums, totalRecordCount: albums.count)
         case .albums:
             var q = ItemQuery(parentId: grid.libraryId, includeItemTypes: [.musicAlbum], sortBy: ["SortName"], limit: 120)
             q.startIndex = items.count
@@ -197,7 +244,7 @@ struct MusicGridPage: View {
         }
         guard let page else { return }
         items += page.items.filter { new in !items.contains { $0.id == new.id } }
-        total = grid.kind == .artists ? items.count : page.totalRecordCount
+        total = grid.kind == .artists || grid.kind == .genres ? items.count : page.totalRecordCount
     }
 }
 
@@ -663,4 +710,143 @@ enum MusicGenre {
         "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass", "Club-House", "Hardcore",
         "Terror", "Indie", "BritPop", "Afro-Punk", "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover",
         "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "J-Pop", "Synthpop"]
+}
+
+// MARK: - Lists (iPhone, and narrow windows)
+
+enum MusicLayout {
+    /// Narrow pages read music as lists, as Apple Music does on a phone; the
+    /// TV and wide pages keep rows of covers.
+    static func isList(_ width: CGFloat) -> Bool { !Platform.isTV && width < 700 }
+
+    static func count(_ n: Int, _ kind: MusicGrid.Kind) -> String {
+        let (one, many) = switch kind {
+        case .albums, .downloaded: ("album", "albums")
+        case .artists: ("artist", "artists")
+        case .songs: ("song", "songs")
+        case .genres: ("genre", "genres")
+        }
+        return "\(n.formatted()) \(n == 1 ? one : many)."
+    }
+}
+
+/// The music library on a phone: where to go (Artists, Albums, Songs,
+/// Genres, Downloaded), then what's new, two covers to a row.
+struct MusicLibraryList: View {
+    let library: BaseItem
+    let model: MusicLibraryModel
+    let shuffleAll: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.navigate) private var navigate
+    @Environment(\.pageWidth) private var width
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let id = library.id
+        let recent = model.sections.first { $0.id == "recent" }?.items ?? []
+        let saved = app.downloads?.songs.isEmpty == false
+        let cardWidth = Layout.cardWidth(width, columns: 2)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(library.name ?? "Music").font(.system(size: Layout.pageTitle, weight: .bold)).foregroundStyle(theme.primaryText)
+                    if let lede = model.lede { Text(lede).font(.pageLede).foregroundStyle(theme.secondaryText) }
+                }
+                VStack(spacing: 0) {
+                    MusicListRow(title: "Artists", symbol: "music.microphone") { navigate(.musicGrid(MusicGrid(title: "Artists", kind: .artists, libraryId: id))) }
+                    MusicListRow(title: "Albums", symbol: "square.stack") { navigate(.musicGrid(MusicGrid(title: "Albums", kind: .albums, libraryId: id))) }
+                    MusicListRow(title: "Songs", symbol: "music.note") { navigate(.musicGrid(MusicGrid(title: "Songs", kind: .songs, libraryId: id))) }
+                    MusicListRow(title: "Genres", symbol: "guitars") { navigate(.musicGrid(MusicGrid(title: "Genres", kind: .genres, libraryId: id))) }
+                    if saved {
+                        MusicListRow(title: "Downloaded", symbol: "arrow.down.circle") { navigate(.musicGrid(MusicGrid(title: "Downloaded", kind: .downloaded, libraryId: id))) }
+                    }
+                }
+                Button(action: shuffleAll) {
+                    Label("Shuffle All", systemImage: "shuffle").font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                }
+                .buttonStyle(.bordered).tint(theme.accent)
+                .accessibilityIdentifier("music.shuffleAll")
+                if !recent.isEmpty {
+                    Text("Recently Added").font(.sectionTitle).foregroundStyle(theme.primaryText)
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: 2),
+                              alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
+                        ForEach(recent.prefix(12)) { album in
+                            SquareCard(album, subtitle: album.albumArtist, progress: nil, width: cardWidth) { app.openMusic(album, navigate: navigate) }
+                                .contextMenu { MusicContextMenu(item: album) }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Layout.horizontalMargin)
+            .padding(.vertical, 20)
+        }
+        .background(theme.backgroundGradient.ignoresSafeArea())
+        .hidesNavigationBar()
+    }
+}
+
+/// One line of a music list: an optional symbol or picture, the name, and a
+/// chevron, over a hairline.
+struct MusicListRow<Leading: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    let leading: Leading
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+
+    init(title: String, subtitle: String? = nil, @ViewBuilder leading: () -> Leading, action: @escaping () -> Void) {
+        self.title = title
+        self.subtitle = subtitle
+        self.leading = leading()
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                leading
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body).foregroundStyle(theme.primaryText).lineLimit(1)
+                    if let subtitle { Text(subtitle).font(.smallText).foregroundStyle(theme.secondaryText).lineLimit(1) }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.7))
+            }
+            .padding(.vertical, 11)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+        .accessibilityIdentifier("music.row.\(title)")
+    }
+}
+
+extension MusicListRow where Leading == EmptyView {
+    init(title: String, subtitle: String? = nil, action: @escaping () -> Void) {
+        self.init(title: title, subtitle: subtitle, leading: { EmptyView() }, action: action)
+    }
+}
+
+extension MusicListRow where Leading == MusicRowSymbol {
+    init(title: String, symbol: String, action: @escaping () -> Void) {
+        self.init(title: title, leading: { MusicRowSymbol(name: symbol) }, action: action)
+    }
+}
+
+struct MusicRowSymbol: View {
+    let name: String
+    @Environment(\.theme) private var theme
+    var body: some View {
+        Image(systemName: name).font(.title3).foregroundStyle(theme.accent).frame(width: 30)
+    }
+}
+
+/// An artist's round picture in a list.
+struct ArtistThumb: View {
+    let artist: BaseItem
+    var body: some View {
+        Artwork(item: artist, kind: .poster, width: 48)
+            .frame(width: 48, height: 48)
+            .clipShape(Circle())
+    }
 }
