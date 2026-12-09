@@ -13,6 +13,12 @@ TestFlight.
   Up Next and a sleep timer are all there. Music keeps playing while you
   browse: on iPhone, iPad and Mac it sits above the tabs, and on Apple TV a
   Now Playing button on the music pages takes you back to it.
+- Music downloads on iPhone, iPad and Mac: Download on an album (or
+  Download in any song's or album's menu) saves its songs on the device,
+  each marked with a small arrow. Saved songs play from the device, with
+  no connection, and lead the music library under Downloaded; they're also
+  on the Downloads page. Songs come down as they are (MP3, AAC, FLAC,
+  ALAC), and anything else as your server's AAC.
 
 ## 0.5.0
 

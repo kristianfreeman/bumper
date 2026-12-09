@@ -43,6 +43,8 @@ final class MusicPlayer {
     @ObservationIgnored private(set) var bufferedAtLastChange: Double?
 
     @ObservationIgnored private let client: JellyfinClient
+    /// Songs saved on this device play from there (and with no connection).
+    @ObservationIgnored private let downloads: DownloadStore?
     @ObservationIgnored private let sleepTimer: SleepTimer
     @ObservationIgnored private let player = AVQueuePlayer()
     /// What's in the player, in order, and which queue entry each item is.
@@ -61,10 +63,11 @@ final class MusicPlayer {
     /// The song Sleep Timer → End of Song started on.
     @ObservationIgnored private var sleepSong: Int?
 
-    init(queue: MusicQueue<BaseItem>, source: String?, client: JellyfinClient, sleepTimer: SleepTimer) {
+    init(queue: MusicQueue<BaseItem>, source: String?, client: JellyfinClient, sleepTimer: SleepTimer, downloads: DownloadStore? = nil) {
         self.queue = queue
         self.source = source
         self.client = client
+        self.downloads = downloads
         self.sleepTimer = sleepTimer
         player.isMuted = Silence.on
         player.actionAtItemEnd = .advance
@@ -210,8 +213,12 @@ final class MusicPlayer {
     private func load(_ entry: MusicQueue<BaseItem>.Entry) {
         // The token in a header as well as the URL: some servers refuse
         // `api_key` alone for streams (as for downloads).
-        let asset = AVURLAsset(url: client.universalAudioURL(itemId: entry.track.id),
-                               options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": client.authorizationHeader]])
+        let asset = if let file = downloads?.localFile(for: entry.track.id) {
+            AVURLAsset(url: file)
+        } else {
+            AVURLAsset(url: client.universalAudioURL(itemId: entry.track.id),
+                       options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": client.authorizationHeader]])
+        }
         let item = AVPlayerItem(asset: asset)
         guard player.canInsert(item, after: loaded.last?.item) else { return }
         player.insert(item, after: loaded.last?.item)

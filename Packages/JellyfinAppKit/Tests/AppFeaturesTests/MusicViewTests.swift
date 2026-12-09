@@ -39,6 +39,21 @@ extension OnScreen {
             page.snapshot("music-now-playing")
             page.app.stopMusic()
         }
+
+        /// Download: the album's songs come down, each is marked, the library
+        /// leads with them, and they play from this device.
+        @Test func anAlbumDownloadsAndPlaysFromTheDevice() async throws {
+            let page = Screen(route: "album:album-0", http: true)
+            let store = try #require(page.app.downloads)
+            try await page.wait(for: "song.2", timeout: .seconds(5))
+            try await page.press("album.download")
+            try await page.waitUntil("downloaded", timeout: .seconds(10)) { store.songs(album: "album-0").count == 3 }
+            page.snapshot("music-album-downloaded")
+            try await page.press("album.play")
+            try await page.waitUntil("playing", timeout: .seconds(5)) { (page.app.music?.position ?? 0) > 0.2 }
+            page.app.stopMusic()
+            store.remove(store.songs.map(\.id))
+        }
     }
 }
 #endif

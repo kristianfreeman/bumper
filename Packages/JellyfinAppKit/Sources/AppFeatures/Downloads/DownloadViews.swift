@@ -111,9 +111,12 @@ struct DownloadsView: View {
         let store = app.downloads
         let all = store.map { Array($0.records.values) } ?? []
         let active = all.filter { !$0.isDone }.sorted { $0.addedAt < $1.addedAt }
-        let films = all.filter { $0.isDone && $0.item.seriesId == nil }.sorted { ($0.item.name ?? "") < ($1.item.name ?? "") }
+        let films = all.filter { $0.isDone && $0.item.seriesId == nil && $0.item.kind != .audio }.sorted { ($0.item.name ?? "") < ($1.item.name ?? "") }
         let shows = Dictionary(grouping: all.filter { $0.isDone && $0.item.seriesId != nil }, by: { $0.item.seriesId! })
             .values.sorted { ($0.first?.item.seriesName ?? "") < ($1.first?.item.seriesName ?? "") }
+        let albums = MusicLibraryModel.albums(of: store?.songs ?? [])
+        let squareColumns = Layout.columns(width, minWidth: Layout.squareWidth * 0.8, max: 7)
+        let squareWidth = Layout.cardWidth(width, columns: squareColumns)
         let columns = Layout.columns(width, minWidth: Layout.landscapeMin, max: 4)
         let cardWidth = Layout.cardWidth(width, columns: columns)
         let grid = Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns)
@@ -125,7 +128,7 @@ struct DownloadsView: View {
                         .font(.pageLede).foregroundStyle(theme.secondaryText)
                 }
                 if all.isEmpty {
-                    Text("Download a film or an episode from its page, and it plays from here with no connection.")
+                    Text("Download a film, an episode or an album from its page, and it plays from here with no connection.")
                         .font(.detailText).foregroundStyle(theme.secondaryText)
                 }
                 if !active.isEmpty {
@@ -155,6 +158,22 @@ struct DownloadsView: View {
                                     navigate(.downloadedShow(first.item.seriesId!))
                                 }
                                 .contextMenu { Button("Remove All Episodes", systemImage: "trash", role: .destructive) { store?.removeSeries(first.item.seriesId!) } }
+                            }
+                        }
+                    }
+                }
+                if !albums.isEmpty, let store {
+                    let songs = store.songs
+                    section("Music", subtitle: DownloadWords.count(albums.count, "album", "albums") + ", " + DownloadWords.bytes(songs.reduce(0) { $0 + (store.record($1.id)?.size ?? 0) }) + ".") {
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(squareWidth), spacing: Layout.cardSpacing, alignment: .top), count: squareColumns),
+                                  alignment: .leading, spacing: Layout.shelfSpacing) {
+                            ForEach(albums) { album in
+                                SquareCard(album, subtitle: album.albumArtist, progress: nil, width: squareWidth) { navigate(.album(album)) }
+                                    .contextMenu {
+                                        Button("Play", systemImage: "play") { app.playMusic(store.songs(album: album.id), from: album.name) }
+                                        Button("Remove Download", systemImage: "trash", role: .destructive) { store.remove(store.songs(album: album.id).map(\.id)) }
+                                    }
+                                    .accessibilityIdentifier("downloads.album.\(album.id)")
                             }
                         }
                     }
@@ -345,6 +364,46 @@ enum DownloadWords {
         case .paused: return "Paused at \(done)" + (total.map { " of \($0)" } ?? "") + "."
         case .failed(let message): return "Stopped: \(message)"
         case .done: return "Downloaded."
+        }
+    }
+}
+
+// MARK: - Music
+
+/// An album's (a playlist's) Download button: Download → 3 of 12 →
+/// Downloaded (offers removal). Songs come in the form they play in.
+struct AlbumDownloadPill: View {
+    let name: String
+    let songs: [BaseItem]
+    @Environment(AppModel.self) private var app
+    @State private var confirmRemove = false
+
+    var body: some View {
+        if let store = app.downloads, let session = app.session, !songs.isEmpty {
+            let ids = songs.map(\.id)
+            let summary = store.summary(of: ids)
+            Group {
+                if summary.done == ids.count {
+                    Pill("Downloaded", systemImage: "arrow.down.circle.fill", active: true) { confirmRemove = true }
+                } else if summary.active > 0 {
+                    Pill("\(summary.done) of \(ids.count)", systemImage: "arrow.down.circle.dotted", active: true) {
+                        ids.forEach(store.pause)
+                    }
+                } else {
+                    Pill(summary.total > 0 ? "Download the Rest" : "Download", systemImage: "arrow.down.circle") {
+                        store.remove(ids.filter { if case .failed? = store.record($0)?.state { true } else { false } })
+                        store.download(songs, client: session.client, accountId: session.account.id)
+                        ids.forEach(store.resume)
+                    }
+                }
+            }
+            .accessibilityIdentifier("album.download")
+            .confirmationDialog("Remove \(name)'s downloads?", isPresented: $confirmRemove, titleVisibility: .visible) {
+                Button("Remove Downloads", role: .destructive) { store.remove(ids) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("It stays in your library; only this device's copy goes.")
+            }
         }
     }
 }

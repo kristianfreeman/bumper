@@ -69,6 +69,29 @@ struct DownloadStoreTests {
         #expect(data.count == MockMedia.downloadSize)
     }
 
+    /// A song the Apple player plays comes as the file itself, named for
+    /// its kind, and an album's songs are found by album; others as AAC.
+    @Test func songsComeAsTheyPlay() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "dl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Self.store(dir)
+        var song = BaseItem(id: "song-dl", name: "Rising", kind: .audio)
+        song.albumId = "album-dl"
+        song.mediaSources = [MediaSource(id: "song-dl", container: "flac", mediaStreams: [MediaStream(index: 0, type: .audio, codec: "flac")])]
+        store.download([song], client: Self.client(), accountId: "acct", quality: DownloadPreset.small.quality)
+        let r = try #require(await Self.waitDone(store, song.id))
+        #expect(r.state == .done)
+        #expect(r.quality == .audio)                        // never a video preset
+        #expect(r.pieces.count > 1)                         // the file itself: byte ranges, not a transcode
+        #expect(store.songs(album: "album-dl").map(\.id) == ["song-dl"])
+        let summary = store.summary(of: ["song-dl", "song-2"])
+        #expect(summary.total == 1 && summary.done == 1)
+
+        var ogg = song
+        ogg.mediaSources = [MediaSource(id: "o", container: "ogg", mediaStreams: [])]
+        #expect(DownloadStore.applePlays(song) && !DownloadStore.applePlays(ogg))
+    }
+
     @Test func aTranscodeDescribesItselfForThePlayer() {
         var source = MediaSource(id: "s", container: "mkv", mediaStreams: [
             MediaStream(index: 0, type: .video, codec: "hevc"), MediaStream(index: 1, type: .audio, codec: "truehd"),

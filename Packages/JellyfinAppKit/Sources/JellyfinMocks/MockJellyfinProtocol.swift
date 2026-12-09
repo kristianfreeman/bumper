@@ -71,7 +71,8 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
         // bytes, both with byte ranges like the real server.
         if parts.count == 3, parts[0] == "Items", parts[2] == "Download" {
             let range = request.value(forHTTPHeaderField: "Range")
-            return MockMedia.stream(itemId: String(parts[1]), range: range) ?? MockMedia.download(itemId: String(parts[1]), range: range)
+            return MockMedia.stream(itemId: String(parts[1]), range: range) ?? MockMusic.audio(itemId: String(parts[1]), range: range)
+                ?? MockMedia.download(itemId: String(parts[1]), range: range)
         }
         if parts.count >= 3, parts[0] == "Audio", parts[2].hasPrefix("stream") {
             let ticks = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name.lowercased() == "starttimeticks" }?.value

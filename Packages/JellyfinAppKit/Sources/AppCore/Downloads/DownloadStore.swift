@@ -14,6 +14,9 @@ public struct DownloadRecord: Codable, Sendable, Identifiable, Hashable {
         case original
         /// Converted by the server first: smaller, and always AVPlayer's.
         case transcoded(maxHeight: Int, bitrate: Int)
+        /// A song: the file as it is when the Apple player plays it (MP3,
+        /// AAC, FLAC, ALAC), else the server's AAC of it.
+        case audio
     }
     /// A piece of the file: its byte range (nil: the whole file, when the
     /// server can't do ranges), and how far it's got.
@@ -248,6 +251,27 @@ public final class DownloadStore {
         return (eps.count, eps.filter(\.isDone).count, eps.filter(\.isActive).count)
     }
 
+    /// Some items' downloads at a glance (an album's songs).
+    public func summary(of ids: [String]) -> (total: Int, done: Int, active: Int) {
+        let saved = ids.compactMap { records[$0] }
+        return (saved.count, saved.filter(\.isDone).count, saved.filter(\.isActive).count)
+    }
+
+    /// Downloaded songs, newest album first, in album order: what plays with
+    /// no connection.
+    public var songs: [BaseItem] {
+        records.values.filter { $0.isDone && $0.item.kind == .audio }
+            .sorted { a, b in
+                a.item.albumId == b.item.albumId
+                    ? (a.item.parentIndexNumber ?? 0, a.item.indexNumber ?? 0) < (b.item.parentIndexNumber ?? 0, b.item.indexNumber ?? 0)
+                    : a.addedAt > b.addedAt
+            }
+            .map(\.item)
+    }
+
+    /// An album's downloaded songs, in order.
+    public func songs(album id: String) -> [BaseItem] { songs.filter { $0.albumId == id } }
+
     /// Space left on the device for downloads. Asked of the system at most
     /// every few seconds: the query takes ~25 ms, and pages read this as
     /// they draw.
@@ -268,10 +292,12 @@ public final class DownloadStore {
 
     // MARK: Downloading
 
-    /// Downloads films and episodes (a series or season: pass its episodes).
+    /// Downloads films and episodes (a series or season: pass its episodes),
+    /// and songs (an album: pass its songs; they always come as `.audio`).
     public func download(_ items: [BaseItem], client: JellyfinClient, accountId: String, quality: DownloadRecord.Quality = .original) {
         clients[accountId] = client
-        for item in items where records[item.id] == nil && item.kind.isPlayable {
+        for item in items where records[item.id] == nil && (item.kind.isPlayable || item.kind == .audio) {
+            let quality = item.kind == .audio ? .audio : quality
             records[item.id] = DownloadRecord(id: item.id, item: item, mediaSourceId: item.mediaSources?.first?.id, accountId: accountId,
                                               quality: quality, state: .queued, size: nil, pieces: [], file: nil, addedAt: .now)
         }
@@ -355,6 +381,13 @@ public final class DownloadStore {
             records[id]?.mediaSourceId = r.mediaSourceId
         }
         let url = Self.url(for: r, client: client)
+        if r.pieces.isEmpty, r.quality == .audio, !Self.applePlays(r.item) {
+            // Ogg, Opus, WMA…: the server's AAC, made as it's fetched (one piece).
+            r.pieces = [DownloadRecord.Piece(range: nil)]
+            r.file = "\(id)/media.m4a"
+            records[id] = r
+            TraceFile.write("downloads", "\(r.item.name ?? id): \(r.item.mediaSources?.first?.container ?? "?") as AAC")
+        }
         if r.pieces.isEmpty, case .transcoded = r.quality {
             // Made as it's fetched: no size, no ranges — one piece, start to end.
             r.pieces = [DownloadRecord.Piece(range: nil)]
@@ -550,6 +583,7 @@ public final class DownloadStore {
     static func url(for r: DownloadRecord, client: JellyfinClient) -> URL {
         switch r.quality {
         case .original: client.downloadURL(itemId: r.id)
+        case .audio: applePlays(r.item) ? client.downloadURL(itemId: r.id) : client.universalAudioURL(itemId: r.id)
         case .transcoded(let height, let bitrate):
             client.transcodedDownloadURL(itemId: r.id, mediaSourceId: r.mediaSourceId, maxHeight: height, bitrate: bitrate,
                                          audioStreamIndex: r.item.mediaSources?.first { $0.id == r.mediaSourceId }?.defaultAudioStreamIndex)
@@ -597,13 +631,20 @@ public final class DownloadStore {
         }
     }
 
+    /// A song the Apple player plays as it is: downloaded as the file itself.
+    static func applePlays(_ item: BaseItem) -> Bool {
+        let container = (item.mediaSources?.first?.container ?? item.container ?? "").lowercased()
+        return container.split(separator: ",").contains { ["mp3", "flac", "m4a", "aac", "alac", "wav", "mp4", "m4b", "caf", "aiff"].contains(String($0)) }
+    }
+
     /// "media.mkv": the server's own name for the file's kind.
     static func fileName(for item: BaseItem, response: HTTPURLResponse?) -> String {
         let fromHeader = response?.value(forHTTPHeaderField: "Content-Disposition").flatMap { header in
             header.range(of: #"filename="?[^";]+"?"#, options: .regularExpression).map { String(header[$0]) }
         }.map { URL(fileURLWithPath: $0.replacingOccurrences(of: "filename=", with: "").replacingOccurrences(of: "\"", with: "")).pathExtension }
         let fromPath = item.mediaSources?.first?.path.map { URL(fileURLWithPath: $0).pathExtension }
-        let ext = [fromHeader, fromPath, item.mediaSources?.first?.container?.split(separator: ",").first.map(String.init)]
+        let ext = [fromHeader, fromPath, item.mediaSources?.first?.container?.split(separator: ",").first.map(String.init),
+                   item.container?.split(separator: ",").first.map(String.init)]
             .compactMap { $0 }.first { !$0.isEmpty } ?? "mkv"
         return "media.\(ext.lowercased())"
     }

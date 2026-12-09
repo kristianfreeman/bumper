@@ -12,7 +12,7 @@ final class MusicLibraryModel {
     private(set) var sections: [BrowseSection] = []
     private(set) var lede: String?
 
-    func load(library: BaseItem, client: JellyfinClient) async {
+    func load(library: BaseItem, client: JellyfinClient, downloads: DownloadStore? = nil) async {
         let id = library.id
         func albums(_ sort: [String], _ order: ItemSortOrder = .ascending, limit: Int = 24, genre: String? = nil) -> ItemQuery {
             var q = ItemQuery(parentId: id, includeItemTypes: [.musicAlbum], sortBy: sort, sortOrder: order, limit: limit)
@@ -32,6 +32,12 @@ final class MusicLibraryModel {
 
         var out: [BrowseSection] = []
         let name = library.name ?? "Music"
+        // What's on this device first: it plays anywhere, signal or not.
+        let saved = Self.albums(of: downloads?.songs ?? [])
+        if !saved.isEmpty {
+            out.append(BrowseSection(id: "downloaded", title: "Downloaded", items: saved, style: .square,
+                                     subtitle: "\(saved.count) album\(saved.count == 1 ? "" : "s"), to play with no connection."))
+        }
         // Albums played lately, from the songs played lately.
         let lately = Self.albums(of: playedPage?.items ?? [])
         if !lately.isEmpty {
@@ -112,7 +118,7 @@ struct MusicLibraryView: View {
         .environment(\.focusTracker, tracker)
         .task {
             guard let client = app.session?.client else { return }
-            await model.load(library: library, client: client)
+            await model.load(library: library, client: client, downloads: app.downloads)
             tracker.seed(model.sections.first?.items.first)
         }
         .claimsLaunchFocus($firstCardFocused, ready: !model.sections.isEmpty, key: "music")
@@ -233,7 +239,8 @@ struct AlbumPage: View {
             async let list = try? client.songs(album: album.id)
             let (i, s) = await (item, list)
             details = i
-            songs = s ?? []
+            // No connection: the songs saved on this device.
+            songs = s ?? app.downloads?.songs(album: album.id) ?? []
             playFocused = true
         }
         .hidesNavigationBar()
@@ -270,6 +277,7 @@ struct AlbumPage: View {
                         if let songs { app.playMusic(songs, shuffled: true, from: shown.name) }
                     }
                     .accessibilityIdentifier("album.shuffle")
+                    if let songs { AlbumDownloadPill(name: shown.name ?? "This album", songs: songs) }
                     Menu {
                         MusicContextMenu(item: shown, songs: songs)
                     } label: {
@@ -423,7 +431,8 @@ struct SongList: View {
                         .padding(.top, i == 0 ? 0 : 20).padding(.bottom, 6).padding(.horizontal, Platform.isTV ? 20 : 4)
                 }
                 Button { play(i) } label: {
-                    SongRow(song: song, numbered: numbered, albumArtist: albumArtist, playing: app.music?.current?.id == song.id)
+                    SongRow(song: song, numbered: numbered, albumArtist: albumArtist, playing: app.music?.current?.id == song.id,
+                            saved: app.downloads?.record(song.id)?.isDone == true)
                 }
                 .buttonStyle(BareButtonStyle())
                 .contextMenu { MusicContextMenu(item: song) }
@@ -439,6 +448,7 @@ struct SongRow: View {
     let numbered: Bool
     let albumArtist: String?
     let playing: Bool
+    var saved = false
     @Environment(\.isFocused) private var focused
     @Environment(\.theme) private var theme
 
@@ -466,6 +476,10 @@ struct SongRow: View {
             }
             Spacer(minLength: 12)
             if song.isFavorite { Image(systemName: "heart.fill").font(.smallText).foregroundStyle(focused ? .black : theme.accent) }
+            if saved {
+                Image(systemName: "arrow.down.circle.fill").font(.smallText).foregroundStyle(theme.secondaryText)
+                    .accessibilityLabel("Downloaded")
+            }
             Text(clock(song.seconds)).monospacedDigit().foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
         }
         .font(.detailText)
@@ -503,6 +517,14 @@ struct MusicContextMenu: View {
         }
         if item.kind != .musicArtist, let artist = (item.albumArtists ?? item.artistItems ?? []).first, let id = artist.id {
             Button("Go to Artist", systemImage: "music.microphone") { navigate(.artist(BaseItem(id: id, name: artist.name, kind: .musicArtist))) }
+        }
+        if let store = app.downloads, let session = app.session, item.kind != .musicArtist {
+            let ids = songs?.map(\.id) ?? [item.id]
+            if item.kind == .audio ? store.record(item.id) == nil : store.summary(of: ids).total < ids.count || songs == nil {
+                Button("Download", systemImage: "arrow.down.circle") {
+                    with { store.download($0, client: session.client, accountId: session.account.id) }
+                }
+            }
         }
         Button(item.isFavorite ? "Remove Favorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
             guard let client = app.session?.client else { return }

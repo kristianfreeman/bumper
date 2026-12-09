@@ -888,7 +888,7 @@ final class AppModel {
         if let lib = libraries.first(where: { $0.collectionType == "music" }) { libraryUsage.record(lib.id, weight: LibraryUsage.playWeight) }
         if audiobook != nil { stopAudiobook() }
         music?.stop()
-        let player = MusicPlayer(queue: MusicQueue(songs, start: start, shuffled: shuffled), source: source, client: client, sleepTimer: sleepTimer)
+        let player = MusicPlayer(queue: MusicQueue(songs, start: start, shuffled: shuffled), source: source, client: client, sleepTimer: sleepTimer, downloads: downloads)
         music = player
         player.start()
         if show { showsMusic = true }
