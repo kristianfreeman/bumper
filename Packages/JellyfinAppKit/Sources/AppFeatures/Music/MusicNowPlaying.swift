@@ -84,11 +84,14 @@ struct MusicNowPlayingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scaleEffect(1.8)
                     .blur(radius: 60)
-                    .opacity(0.55)
+                    .saturation(1.4)
+                    .opacity(0.85)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.8), value: song.albumId)
             }
-            LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            // Enough shade for white words; the cover's colour still shows.
+            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
         }
     }
 
