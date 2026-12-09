@@ -108,10 +108,44 @@ public final class ImagePipeline: Sendable {
 
     // MARK: Pipeline
 
+    // MARK: Kept pictures
+
+    /// Pictures that must outlast the cache (a downloaded album's cover): in
+    /// Application Support, never evicted, used for that picture at any size.
+    private static let keptFolder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appending(path: "kept-images", directoryHint: .isDirectory)
+    }()
+
+    /// The same picture at any size: the path (item, type) and its tag.
+    static func keptName(_ url: URL) -> String {
+        let tag = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name.lowercased() == "tag" }?.value ?? ""
+        let key = url.path + "|" + tag
+        return key.utf8.reduce(into: UInt64(14695981039346656037)) { $0 = ($0 ^ UInt64($1)) &* 1099511628211 }.description
+    }
+
+    /// Keeps a picture on the device (fetching it now), for use with no
+    /// connection. Does nothing when it's already kept.
+    public func keep(_ request: ImageRequest) async {
+        let file = Self.keptFolder.appending(path: Self.keptName(request.url))
+        guard !FileManager.default.fileExists(atPath: file.path) else { return }
+        let urlSession = session.withLock { $0 }
+        guard let (data, response) = try? await urlSession.data(from: request.url),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+        try? FileManager.default.createDirectory(at: Self.keptFolder, withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+
+    private func kept(_ url: URL) -> Data? {
+        try? Data(contentsOf: Self.keptFolder.appending(path: Self.keptName(url)))
+    }
+
     private func load(_ request: ImageRequest, urgent: Bool) async throws -> CGImage {
         let data: Data
         if let cached = await disk.data(for: request.url.absoluteString) {
             data = cached
+        } else if let kept = kept(request.url) {
+            data = kept
         } else {
             let urlSession = session.withLock { $0 }
             data = try await Perf.measure("image.fetch", .imageFetch) {

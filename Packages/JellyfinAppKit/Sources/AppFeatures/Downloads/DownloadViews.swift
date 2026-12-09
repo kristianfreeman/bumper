@@ -394,6 +394,7 @@ struct AlbumDownloadPill: View {
                         store.remove(ids.filter { if case .failed? = store.record($0)?.state { true } else { false } })
                         store.download(songs, client: session.client, accountId: session.account.id)
                         ids.forEach(store.resume)
+                        keepCovers(of: songs, client: session.client)
                     }
                 }
             }
@@ -405,5 +406,15 @@ struct AlbumDownloadPill: View {
                 Text("It stays in your library; only this device's copy goes.")
             }
         }
+    }
+}
+
+/// A downloaded song's cover (its album's), kept on the device so the
+/// album looks right with no connection.
+func keepCovers(of songs: [BaseItem], client: JellyfinClient) {
+    var seen: Set<String> = []
+    let sources = songs.compactMap { ArtworkSource.resolve($0, .poster) }.filter { seen.insert($0.itemId + ($0.tag ?? "")).inserted }
+    Task.detached(priority: .utility) {
+        for source in sources { await ImagePipeline.shared.keep(source.request(client: client, pixelWidth: 1024)) }
     }
 }

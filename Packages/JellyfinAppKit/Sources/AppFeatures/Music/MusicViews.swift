@@ -75,6 +75,16 @@ final class MusicLibraryModel {
         sections = out
     }
 
+    /// An album as its saved songs describe it: name, artist, year, genres
+    /// and cover, with no server.
+    static func album(of songs: [BaseItem]) -> BaseItem? {
+        guard var album = albums(of: songs).first else { return nil }
+        album.albumArtists = songs.first?.albumArtists
+        album.productionYear = songs.compactMap(\.productionYear).first
+        album.genres = songs.first(where: { !($0.genres ?? []).isEmpty })?.genres
+        return album
+    }
+
     /// Each song's album, once, in the songs' order.
     static func albums(of songs: [BaseItem]) -> [BaseItem] {
         var seen: Set<String> = []
@@ -163,7 +173,7 @@ struct MusicGridPage: View {
     var body: some View {
         let artists = grid.kind == .artists
         let list = MusicLayout.isList(width)
-        let columns = list ? 2
+        let columns = list ? MusicLayout.coverColumns(width)
             : artists ? Layout.columns(width, minWidth: Layout.castWidth + 20, max: 12)
             : Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
         let cardWidth = Layout.cardWidth(width, columns: columns)
@@ -287,13 +297,20 @@ struct AlbumPage: View {
             if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player).padding(.trailing, Layout.horizontalMargin).padding(.top, 20) }
         }
         .task {
+            // Saved on this device: shown from there at once, needing nothing
+            // from the server (which fills in what's not saved, when it's there).
+            let saved = app.downloads?.songs(album: album.id) ?? []
+            if !saved.isEmpty {
+                songs = saved
+                details = MusicLibraryModel.album(of: saved)
+                playFocused = true
+            }
             guard let client = app.session?.client else { return }
             async let item = try? client.item(id: album.id, fields: [.overview, .genres, .childCount])
             async let list = try? client.songs(album: album.id)
             let (i, s) = await (item, list)
-            details = i
-            // No connection: the songs saved on this device.
-            songs = s ?? app.downloads?.songs(album: album.id) ?? []
+            if let i { details = i }
+            if let s, s.count > saved.count { songs = s } else if songs == nil { songs = s ?? [] }
             playFocused = true
         }
         .hidesNavigationBar()
@@ -579,7 +596,10 @@ struct MusicContextMenu: View {
             let ids = songs?.map(\.id) ?? [item.id]
             if item.kind == .audio ? store.record(item.id) == nil : store.summary(of: ids).total < ids.count || songs == nil {
                 Button("Download", systemImage: "arrow.down.circle") {
-                    with { store.download($0, client: session.client, accountId: session.account.id) }
+                    with {
+                        store.download($0, client: session.client, accountId: session.account.id)
+                        keepCovers(of: $0, client: session.client)
+                    }
                 }
             }
         }
@@ -719,6 +739,10 @@ enum MusicLayout {
     /// TV and wide pages keep rows of covers.
     static func isList(_ width: CGFloat) -> Bool { !Platform.isTV && width < 700 }
 
+    /// Covers in a list page: two on a phone, more as the page widens (an
+    /// unfolded phone), never bigger than about 190 pt.
+    static func coverColumns(_ width: CGFloat) -> Int { max(2, Layout.columns(width, minWidth: 150, max: 6)) }
+
     static func count(_ n: Int, _ kind: MusicGrid.Kind) -> String {
         let (one, many) = switch kind {
         case .albums, .downloaded: ("album", "albums")
@@ -745,7 +769,8 @@ struct MusicLibraryList: View {
         let id = library.id
         let recent = model.sections.first { $0.id == "recent" }?.items ?? []
         let saved = app.downloads?.songs.isEmpty == false
-        let cardWidth = Layout.cardWidth(width, columns: 2)
+        let coverColumns = MusicLayout.coverColumns(width)
+        let cardWidth = Layout.cardWidth(width, columns: coverColumns)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -768,7 +793,7 @@ struct MusicLibraryList: View {
                 .accessibilityIdentifier("music.shuffleAll")
                 if !recent.isEmpty {
                     Text("Recently Added").font(.sectionTitle).foregroundStyle(theme.primaryText)
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: 2),
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: coverColumns),
                               alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
                         ForEach(recent.prefix(12)) { album in
                             SquareCard(album, subtitle: album.albumArtist, progress: nil, width: cardWidth) { app.openMusic(album, navigate: navigate) }
