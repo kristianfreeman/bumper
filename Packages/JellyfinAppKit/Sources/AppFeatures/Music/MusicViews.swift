@@ -58,11 +58,11 @@ final class MusicLibraryModel {
         let top = Array((genrePage?.items ?? []).prefix(5))
         let genreRows = await withTaskGroup(of: (Int, BrowseSection?).self) { group in
             for (i, genre) in top.enumerated() {
-                guard let g = genre.name else { continue }
+                guard let g = genre.name, let title = MusicGenre.name(g) else { continue }
                 group.addTask {
                     guard let page = try? await client.items(albums(["Random"], genre: g)), page.items.count >= 3 else { return (i, nil) }
-                    return (i, BrowseSection(id: "genre-\(g)", title: g, items: page.items, style: .square, total: page.totalRecordCount,
-                                             musicGrid: page.totalRecordCount > page.items.count ? MusicGrid(title: g, kind: .albums, libraryId: id, genre: g) : nil))
+                    return (i, BrowseSection(id: "genre-\(g)", title: title, items: page.items, style: .square, total: page.totalRecordCount,
+                                             musicGrid: page.totalRecordCount > page.items.count ? MusicGrid(title: title, kind: .albums, libraryId: id, genre: g) : nil))
                 }
             }
             var rows: [(Int, BrowseSection?)] = []
@@ -148,7 +148,9 @@ struct MusicGridPage: View {
     @State private var loading = false
 
     var body: some View {
-        let columns = Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
+        let artists = grid.kind == .artists
+        let columns = artists ? Layout.columns(width, minWidth: Layout.castWidth + 20, max: 12)
+                              : Layout.columns(width, minWidth: Layout.posterMin * 1.2, max: Platform.isTV ? 6 : 8)
         let cardWidth = Layout.cardWidth(width, columns: columns)
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
@@ -159,8 +161,12 @@ struct MusicGridPage: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: Layout.cardSpacing, alignment: .top), count: columns),
                           alignment: .leading, spacing: Layout.cardSpacing * 1.5) {
                     ForEach(items) { item in
-                        SquareCard(item, subtitle: item.kind == .musicArtist ? nil : item.albumArtist, progress: nil, width: cardWidth) {
-                            app.openMusic(item, navigate: navigate)
+                        Group {
+                            if item.kind == .musicArtist {
+                                ArtistCard(artist: item) { app.openMusic(item, navigate: navigate) }
+                            } else {
+                                SquareCard(item, subtitle: item.albumArtist, progress: nil, width: cardWidth) { app.openMusic(item, navigate: navigate) }
+                            }
                         }
                         .contextMenu { MusicContextMenu(item: item) }
                         .onAppear { if item.id == items.last?.id { Task { await loadMore() } } }
@@ -450,6 +456,12 @@ struct SongRow: View {
     let playing: Bool
     var saved = false
     @Environment(\.isFocused) private var focused
+
+    private var secondLine: String {
+        let by = song.artistLine ?? albumArtist ?? ""
+        guard !numbered, let album = song.album, !album.isEmpty else { return by.isEmpty ? " " : by }
+        return by.isEmpty ? album : "\(by) · \(album)"
+    }
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -468,11 +480,9 @@ struct SongRow: View {
             .frame(width: numbered || playing ? (Platform.isTV ? 44 : 28) : (Platform.isTV ? 64 : 40))
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name ?? "").lineLimit(1).fontWeight(playing ? .semibold : .regular)
-                if let artists = song.artistLine, artists != albumArtist {
-                    Text(artists).font(.smallText).lineLimit(1).foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-                } else if !numbered, let album = song.album {
-                    Text(album).font(.smallText).lineLimit(1).foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
-                }
+                // Always two lines, so rows line up: who it's by (and, away
+                // from its album, which album).
+                Text(secondLine).font(.smallText).lineLimit(1).foregroundStyle(focused ? .black.opacity(0.6) : theme.secondaryText)
             }
             Spacer(minLength: 12)
             if song.isFavorite { Image(systemName: "heart.fill").font(.smallText).foregroundStyle(focused ? .black : theme.accent) }
@@ -615,4 +625,42 @@ private struct MiniPlayerBackground: ViewModifier {
         content
         #endif
     }
+}
+
+/// An artist: a portrait and a name, as people are (many fit a row).
+struct ArtistCard: View {
+    let artist: BaseItem
+    let action: () -> Void
+
+    var body: some View {
+        PersonCard(Person(id: artist.id, name: artist.name, role: nil, primaryImageTag: artist.imageTags?["Primary"]), action: action)
+            .accessibilityIdentifier("artist.\(artist.id)")
+    }
+}
+
+/// Genre names as people read them. Tags written by old software keep ID3's
+/// numbered genres ("13", "(13)"): those get their names; ones with no name
+/// aren't shown.
+enum MusicGenre {
+    static func name(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "() ").union(.whitespaces))
+        guard let n = Int(trimmed) else { return raw.isEmpty ? nil : raw }
+        return n >= 0 && n < id3.count ? id3[n] : nil
+    }
+
+    static let id3 = ["Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal",
+        "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial",
+        "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk",
+        "Fusion", "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise",
+        "Alternative Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
+        "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy", "Cult", "Gangsta",
+        "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret", "New Wave", "Psychedelic", "Rave", "Showtunes",
+        "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical", "Rock & Roll", "Hard Rock",
+        "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop", "Latin", "Revival", "Celtic", "Bluegrass",
+        "Avantgarde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus", "Easy Listening", "Acoustic",
+        "Humour", "Speech", "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove",
+        "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+        "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass", "Club-House", "Hardcore",
+        "Terror", "Indie", "BritPop", "Afro-Punk", "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover",
+        "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "J-Pop", "Synthpop"]
 }

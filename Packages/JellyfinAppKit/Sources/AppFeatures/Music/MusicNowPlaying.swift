@@ -109,11 +109,18 @@ struct MusicNowPlayingView: View {
     }
 
     private func titles(alignment: HorizontalAlignment) -> some View {
-        VStack(alignment: alignment, spacing: 6) {
-            Text(player.current?.name ?? "").font(Platform.isTV ? .title2.bold() : .title3.bold()).foregroundStyle(.white).lineLimit(2)
+        // The song, then who it's by, then the album: each on its own line,
+        // so a long album name never cuts the artist off.
+        VStack(alignment: alignment, spacing: Platform.isTV ? 8 : 4) {
+            Text(player.current?.name ?? "").font(Platform.isTV ? .title3.bold() : .title3.bold()).foregroundStyle(.white)
+                .lineLimit(2).minimumScaleFactor(0.8)
                 .accessibilityIdentifier("music.title")
-            Text([player.current?.artistLine, player.current?.album].compactMap { $0 }.joined(separator: " — "))
-                .font(Platform.isTV ? .title3 : .body).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+            if let by = player.current?.artistLine {
+                Text(by).font(Platform.isTV ? .headline : .body).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+            }
+            if let album = player.current?.album {
+                Text(album).font(Platform.isTV ? .callout : .subheadline).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+            }
         }
     }
 
@@ -150,13 +157,13 @@ struct MusicNowPlayingView: View {
 
     private var transport: some View {
         HStack(spacing: Platform.isTV ? 30 : 28) {
-            Pill("Previous", systemImage: "backward.fill") { player.previous() }
+            TransportDisc("Previous", systemImage: "backward.fill") { player.previous() }
                 .focused($focus, equals: .previous)
                 .accessibilityIdentifier("music.previous")
-            Pill(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill", size: .large) { player.togglePlayPause() }
+            TransportDisc(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill") { player.togglePlayPause() }
                 .focused($focus, equals: .playPause)
                 .accessibilityIdentifier("music.playPause")
-            Pill("Next", systemImage: "forward.fill") { player.next() }
+            TransportDisc("Next", systemImage: "forward.fill") { player.next() }
                 .focused($focus, equals: .next)
                 .accessibilityIdentifier("music.next")
         }
@@ -309,5 +316,44 @@ private struct PanelBackground: ViewModifier {
     let inline: Bool
     func body(content: Content) -> some View {
         if inline { content } else { content.overVideoPanel(cornerRadius: Platform.isTV ? 32 : 18) }
+    }
+}
+
+/// Previous, Play/Pause and Next: three round buttons of one size, a symbol
+/// each (the name is for VoiceOver). On the TV a focused one turns white.
+struct TransportDisc: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    init(_ title: String, systemImage: String, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage).contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(DiscStyle())
+        .accessibilityLabel(title)
+    }
+
+    private struct DiscStyle: ButtonStyle {
+        @Environment(\.isFocused) private var focused
+        static let size: CGFloat = Platform.isTV ? 96 : 64
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.system(size: Self.size * 0.36, weight: .semibold))
+                .foregroundStyle(focused ? Color.black : Color.white)
+                .frame(width: Self.size, height: Self.size)
+                .background(Circle().fill(focused ? Color.white : Color.white.opacity(Platform.isTV ? 0.14 : 0.12)))
+                .contentShape(Circle())
+                .scaleEffect(configuration.isPressed ? 0.92 : focused ? 1.1 : 1)
+                .animation(.smooth(duration: 0.2), value: focused)
+                .animation(.smooth(duration: 0.12), value: configuration.isPressed)
+        }
     }
 }

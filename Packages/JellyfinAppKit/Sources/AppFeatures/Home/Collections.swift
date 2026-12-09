@@ -207,8 +207,11 @@ struct CollectionSection: View, Equatable {
             }
         case .square:
             switch item.kind {
-            case .musicAlbum, .musicArtist, .audio:
-                SquareCard(item, subtitle: item.kind == .musicArtist ? nil : item.albumArtist ?? item.artistLine, progress: nil, width: width) {
+            case .musicArtist:
+                ArtistCard(artist: item) { app.openMusic(item, navigate: navigate) }
+                    .contextMenu { MusicContextMenu(item: item) }
+            case .musicAlbum, .audio:
+                SquareCard(item, subtitle: item.albumArtist ?? item.artistLine, progress: nil, width: width) {
                     app.openMusic(item, navigate: navigate)
                 }
                 .contextMenu { MusicContextMenu(item: item) }
