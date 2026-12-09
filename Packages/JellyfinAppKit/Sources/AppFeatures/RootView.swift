@@ -418,6 +418,7 @@ struct MainTabView: View {
         .modifier(SidebarHeader(name: session.account.userName, avatar: profileIcon))
         #elseif os(iOS)
         .modifier(MusicAccessory())
+        .modifier(SidebarProfileHeader(app: app))
         #endif
         .onChange(of: selection) { _, tab in recordOpen(tab) }
         .onChange(of: app.pendingTab) { _, tab in
