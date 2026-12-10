@@ -178,6 +178,11 @@ public final class JellyfinClient: Sendable {
     public func send<R>(_ request: Request<R>) async throws -> R {
         let urlRequest = urlRequest(for: request)
         let (data, response): (Data, URLResponse)
+        // Long waits (a request with its own long timeout: a server's
+        // events, a transcode starting) don't hold pictures back.
+        let counted = (request.timeout ?? 0) <= 15
+        if counted { MetadataTraffic.shared.begin() }
+        defer { if counted { MetadataTraffic.shared.end() } }
         do {
             (data, response) = try await Perf.measure("api.request", .apiRequest) {
                 try await session.data(for: urlRequest)

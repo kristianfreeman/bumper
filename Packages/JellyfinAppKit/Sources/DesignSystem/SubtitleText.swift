@@ -36,7 +36,7 @@ public struct SubtitleText: View {
             .padding(.horizontal, (style == .boxed ? 20 : 24) * baseSize / 46)
             .padding(.vertical, (style == .boxed ? 10 : 8) * baseSize / 46)
             .background {
-                if style == .boxed { RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.72)) }
+                if style == .boxed { RoundedRectangle(cornerRadius: Radius.small).fill(.black.opacity(Dim.secondary)) }
             }
             .drawingGroup()
     }
@@ -47,7 +47,7 @@ public struct SubtitleText: View {
         case .classic:
             Text(text).font(face(.semibold)).foregroundStyle(.white)
                 .shadow(color: .black, radius: 3)
-                .shadow(color: .black.opacity(0.8), radius: 8)
+                .shadow(color: .black.opacity(Dim.secondary), radius: 8)
         case .outline:
             outlined(Text(text).font(face(.semibold)), fill: .white)
         case .boxed:
@@ -55,8 +55,8 @@ public struct SubtitleText: View {
         case .yellow:
             outlined(Text(text).font(face(.semibold)), fill: Color(red: 1, green: 0.88, blue: 0.2))
         case .light:
-            Text(text).font(face(.regular)).foregroundStyle(.white.opacity(0.95))
-                .shadow(color: .black.opacity(0.6), radius: 2)
+            Text(text).font(face(.regular)).foregroundStyle(.white.opacity(Dim.strong))
+                .shadow(color: .black.opacity(Dim.secondary), radius: 2)
         }
     }
 

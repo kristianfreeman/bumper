@@ -135,9 +135,9 @@ final class HomeModel {
         var sections: [BrowseSection] = []
         // Not played lately, or removed: Settings → Keep in Continue Watching.
         let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
-        if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .landscape, total: resumeItems.count)) }
+        if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .poster, total: resumeItems.count)) }
         let nextItems = (try? await nextUp.items) ?? []
-        // The shows' posters, big: what's next is a show, not an episode's name.
+        // The shows' posters, big (as Continue Watching): what's next is a show, not an episode's name.
         if !nextItems.isEmpty { sections.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count)) }
         sections += latest.filter { !$0.items.isEmpty }
         // Playlists (video ones: music doesn't play here), after what's new.
@@ -247,6 +247,11 @@ struct HomeView: View {
                 ShelfSection(section: section, firstCardFocus: !queueLeads && section.id == rows.first?.id ? $firstFocused : nil)
                     .equatable()
             }
+            if model.sections.isEmpty && !model.loadedOnce {
+                // Rows to come, at their size: nothing moves when they arrive.
+                PageSection(nil) { WaitingCards(.poster, count: 8, row: true) }
+                PageSection("Discover") { WaitingLines(6, posters: true) }
+            }
             if !discover.isEmpty {
                 PageSection("Discover", identifier: "home.discover") {
                     LineList(discover) { section in
@@ -281,18 +286,17 @@ struct HomeView: View {
 
     @ViewBuilder private var status: some View {
         if model.localNetworkBlocked {
-            ContentUnavailableView {
-                Label("Can’t Reach Your Server", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text("\(Brand.displayName) needs Local Network access to reach \(app.session?.server.name ?? "your server"). Turn it on in \(Platform.isMac ? "System Settings → Privacy & Security → Local Network" : "Settings → Privacy & Security → Local Network"), then try again.")
-            } actions: {
-                if let url = LocalNetworkAccess.settingsURL { Button("Open Settings") { openURL(url) }.buttonStyle(.borderedProminent) }
-                Button("Try Again") { Task { await reload() } }
+            EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark",
+                       message: "\(Brand.displayName) needs Local Network access to reach \(app.session?.server.name ?? "your server"). Turn it on in \(Platform.isMac ? "System Settings → Privacy & Security → Local Network" : "Settings → Privacy & Security → Local Network"), then try again.") {
+                if let url = LocalNetworkAccess.settingsURL { Pill("Open Settings", systemImage: "gear", prominent: true, alwaysShowsTitle: true) { openURL(url) } }
+                Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await reload() } }
             }
         } else if let error = model.error {
-            ContentUnavailableView("Can’t Reach Your Server", systemImage: "wifi.exclamationmark", description: Text(error))
+            EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark", message: error) {
+                Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await reload() } }
+            }
         } else if model.sections.isEmpty && model.loadedOnce {
-            ContentUnavailableView("Your Libraries Are Empty", systemImage: "film.stack")
+            EmptyState("Your Libraries Are Empty", symbol: "film.stack", message: "Add films, shows or music to your server and they’ll be here.")
         }
     }
 }
@@ -377,37 +381,6 @@ extension View {
     }
 }
 
-
-struct MetadataLine: View {
-    let item: BaseItem
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        let parts = Self.parts(for: item)
-        Text(parts.joined(separator: "  ·  "))
-            .font(Layout.device == .phone ? .subheadline : .detailText.weight(.medium))
-            .foregroundStyle(theme.secondaryText)
-            .lineLimit(1)
-    }
-
-    static func parts(for item: BaseItem) -> [String] {
-        var parts: [String] = []
-        if item.kind == .episode {
-            parts.append([item.episodeLabel, item.name].compactMap { $0 }.joined(separator: " · "))
-        }
-        if let year = item.productionYear { parts.append(String(year)) }
-        if let rating = item.officialRating { parts.append(rating) }
-        if let runtime = item.runtime { parts.append(runtimeString(runtime)) }
-        if let score = item.communityRating { parts.append("★ " + score.formatted(.number.precision(.fractionLength(1)))) }
-        if let genres = item.genres, !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: ", ")) }
-        return parts.filter { !$0.isEmpty }
-    }
-
-    static func runtimeString(_ d: Duration) -> String {
-        let minutes = Int(d.components.seconds / 60)
-        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
-    }
-}
 
 extension BaseItem {
     /// Select plays it (resuming): a specific episode, or anything already

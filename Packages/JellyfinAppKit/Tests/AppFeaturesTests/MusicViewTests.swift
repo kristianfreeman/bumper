@@ -34,6 +34,21 @@ extension OnScreen {
             page.snapshot("music-phone-artists")
         }
 
+        /// Now Playing on a short screen (a phone on a small window, iPhone
+        /// Duo folded): the cover gives way, and every control is on screen.
+        @Test func nowPlayingFitsAShortScreen() async throws {
+            let short = CGSize(width: 390, height: 560)
+            let page = Screen(route: "album:album-0", size: short)
+            try await page.wait(for: "album.play")
+            page.app.playMusic([BaseItem(id: "song-0", name: "Rising", kind: .audio)], from: "Continuous")
+            for control in ["music.playPause", "music.next", "music.upNext", "music.shuffle"] {
+                let found = try await page.wait(for: control)
+                #expect(found.frame.minY >= 0 && found.frame.maxY <= short.height, "\(control) is off screen at \(found.frame)")
+            }
+            page.snapshot("music-now-playing-short")
+            page.app.stopMusic()
+        }
+
         /// The point of the player: the next song is already loaded when this
         /// one ends, so it starts with no gap (muted: nothing is heard).
         @Test func anAlbumPlaysIntoItsNextSongAlreadyBuffered() async throws {

@@ -25,25 +25,25 @@ public struct TabStrip<ID: Hashable>: View {
     public var body: some View {
         ViewThatFits(in: .horizontal) {
             strip.padding(TabStripMetrics.inset)
-                .background(theme.primaryText.opacity(0.08), in: .capsule)
+                .background(theme.primaryText.opacity(Dim.wash), in: .capsule)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     strip.padding(TabStripMetrics.inset)
                 }
                 .scrollIndicators(.hidden)
-                .background(theme.primaryText.opacity(0.08), in: .capsule)
+                .background(theme.primaryText.opacity(Dim.wash), in: .capsule)
                 .clipShape(.capsule)
                 .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
                 .onChange(of: selected) { _, now in
                     guard let now else { return }
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(now, anchor: .center) }
+                    withAnimation(Motion.change) { proxy.scrollTo(now, anchor: .center) }
                 }
             }
         }
         .padding(.vertical, TabStripMetrics.vertical)
         .frame(maxWidth: .infinity, alignment: .leading)
         .tvFocusSection()
-        .animation(.spring(duration: 0.3, bounce: 0.12), value: selected)
+        .animation(Motion.change, value: selected)
     }
 
     private var strip: some View {
@@ -73,10 +73,10 @@ private struct TabFace: View {
             .padding(.vertical, TabStripMetrics.tabV)
             .foregroundStyle(focused ? Color.black : selected ? theme.primaryText : theme.secondaryText)
             .background {
-                if focused { Capsule().fill(.white) } else if selected { Capsule().fill(theme.primaryText.opacity(0.16)) }
+                if focused { Capsule().fill(.white) } else if selected { Capsule().fill(theme.primaryText.opacity(Dim.wash)) }
             }
             .scaleEffect(focused ? 1.06 : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.15), value: focused)
+            .animation(Motion.focus, value: focused)
             .contentShape(.capsule)
     }
 }

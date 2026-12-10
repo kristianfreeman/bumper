@@ -68,7 +68,7 @@ public struct CardRow<Data: RandomAccessCollection, Card: View, Trailing: View>:
             // Loading: the cards' places at their real size, so nothing moves.
             HStack(alignment: .top, spacing: Layout.cardSpacing) {
                 ForEach(0..<kind.columns(in: width), id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 12).fill(theme.surface.opacity(0.5))
+                    RoundedRectangle(cornerRadius: Radius.medium).fill(theme.surface.opacity(Dim.tertiary))
                         .frame(width: cardWidth, height: cardWidth * kind.aspect)
                 }
             }

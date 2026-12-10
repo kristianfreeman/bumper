@@ -57,17 +57,15 @@ struct PersonPage: View {
     @Environment(\.pageWidth) private var width
     @State private var model = PersonModel()
 
-    private static var phone: Bool { Layout.device == .phone }
     /// Round, like the card that opened it.
-    private static let photo: CGFloat = switch Layout.device { case .tv: 240; case .mac: 150; case .pad: 160; case .phone: 104 }
+    private static let photo = MastheadMetrics.portrait
 
     var body: some View {
         Page(nil) {
             header
             ItemGrid(kind: CollectionPage.kind(of: model.items), items: model.items, identifier: "person.item")
             if model.loaded, model.items.isEmpty {
-                Text("Nothing of theirs in your library.")
-                    .font(.detailText).foregroundStyle(theme.secondaryText)
+                EmptyState("Nothing Here Yet", symbol: "person.crop.rectangle.stack", message: "Nothing of theirs is in your library.")
                     .accessibilityIdentifier("person.empty")
             }
         }
@@ -81,10 +79,10 @@ struct PersonPage: View {
     private var name: String { model.details?.name ?? person.name ?? "" }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Self.phone ? 16 : 24) {
-            HStack(alignment: .center, spacing: Self.phone ? 18 : 40) {
+        VStack(alignment: .leading, spacing: MastheadMetrics.gap / 2) {
+            HStack(alignment: .center, spacing: MastheadMetrics.gap) {
                 portrait
-                VStack(alignment: .leading, spacing: Self.phone ? 4 : 10) {
+                VStack(alignment: .leading, spacing: MastheadMetrics.lineGap) {
                     Text(name)
                         .font(.pageTitleSmall).foregroundStyle(theme.primaryText)
                         .lineLimit(2).minimumScaleFactor(0.7)
@@ -100,10 +98,7 @@ struct PersonPage: View {
                 }
             }
             if let bio = model.details?.overview, !bio.isEmpty {
-                Text(bio)
-                    .font(.detailText).foregroundStyle(theme.secondaryText)
-                    .lineLimit(Self.phone ? 6 : 4)
-                    .frame(maxWidth: 1100, alignment: .leading)
+                TitleProse(bio)
                     .accessibilityIdentifier("person.bio")
             }
             if let lede = PersonWords.lede(items: model.items) {
@@ -111,7 +106,7 @@ struct PersonPage: View {
                     .accessibilityIdentifier("person.lede")
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.details?.id)
+        .animation(Motion.change, value: model.details?.id)
     }
 
     /// Their photo, else their initials.

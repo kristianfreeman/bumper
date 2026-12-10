@@ -66,12 +66,12 @@ private struct LineFace: View {
     @Environment(\.theme) private var theme
 
     private var ink: Color { focused && Platform.isTV ? .black : theme.primaryText }
-    private var softInk: Color { focused && Platform.isTV ? .black.opacity(0.6) : theme.secondaryText }
+    private var softInk: Color { focused && Platform.isTV ? .black.opacity(Dim.secondary) : theme.secondaryText }
 
     var body: some View {
         HStack(spacing: LineMetrics.gap) {
             lead
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Space.xs) {
                 Text(title).font(emphasised ? .lineTitle.weight(.bold) : .lineTitle).foregroundStyle(ink).lineLimit(1)
                 if let subtitle {
                     Text(subtitle).font(.lineSubtitle).foregroundStyle(softInk).lineLimit(1)
@@ -85,7 +85,7 @@ private struct LineFace: View {
                 Text(detail).font(.lineSubtitle.monospacedDigit()).foregroundStyle(softInk)
             }
             if opens {
-                Image(systemName: "chevron.right").font(.lineSubtitle.weight(.semibold)).foregroundStyle(softInk.opacity(0.8))
+                Image(systemName: "chevron.right").font(.lineSubtitle.weight(.semibold)).foregroundStyle(softInk.opacity(Dim.secondary))
             }
         }
         .frame(minHeight: LineMetrics.height)
@@ -98,14 +98,14 @@ private struct LineFace: View {
         case .none:
             EmptyView()
         case .symbol(let name):
-            Image(systemName: name).font(.title3).foregroundStyle(focused && Platform.isTV ? Color.black : theme.accent)
+            Image(systemName: name).font(.symbol).foregroundStyle(focused && Platform.isTV ? Color.black : theme.accent)
                 .frame(width: LineMetrics.symbolWidth)
         case .posters(let items):
             PosterStack(items: items)
         case .picture(let item, let round):
             Artwork(item: item, kind: .poster, width: LineMetrics.picture)
                 .frame(width: LineMetrics.picture, height: LineMetrics.picture)
-                .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 6)))
+                .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: Radius.small)))
         case .number(let n):
             Text(n).font(.lineSubtitle.monospacedDigit()).foregroundStyle(softInk).frame(width: LineMetrics.symbolWidth)
         case .playing:
@@ -124,13 +124,13 @@ private struct LineStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         if Platform.isTV {
             configuration.label
-                .background(RoundedRectangle(cornerRadius: LineMetrics.radius).fill(focused ? Color.white : Color.white.opacity(0.05)))
+                .background(RoundedRectangle(cornerRadius: LineMetrics.radius).fill(focused ? Color.white : Color.white.opacity(Dim.wash)))
                 .scaleEffect(focused ? 1.03 : 1)
-                .animation(.smooth(duration: 0.18), value: focused)
+                .animation(Motion.focus, value: focused)
         } else {
             configuration.label
-                .background(configuration.isPressed ? theme.primaryText.opacity(0.08) : Color.clear)
-                .overlay(alignment: .bottom) { Rectangle().fill(theme.primaryText.opacity(0.1)).frame(height: 0.5).padding(.leading, LineMetrics.inset) }
+                .background(configuration.isPressed ? theme.primaryText.opacity(Dim.wash) : Color.clear)
+                .overlay(alignment: .bottom) { Rectangle().fill(theme.primaryText.opacity(Dim.wash)).frame(height: 0.5).padding(.leading, LineMetrics.inset) }
         }
     }
 }
@@ -147,13 +147,12 @@ public struct PosterStack: View {
             ForEach(Array(items.prefix(3).enumerated()), id: \.offset) { i, item in
                 Artwork(item: item, kind: .poster, width: w)
                     .frame(width: w, height: h)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.small))
                     .offset(x: CGFloat(i) * step, y: CGFloat(2 - i) * 2)
             }
             if items.isEmpty {
                 ForEach(0..<3, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.06))
-                        .frame(width: w, height: h)
+                    PictureWell(width: w, height: h, radius: Radius.small)
                         .offset(x: CGFloat(i) * step, y: CGFloat(2 - i) * 2)
                 }
             }
@@ -206,8 +205,10 @@ public enum LineMetrics {
     public static let rowGap = Layout.pick(tv: 12, mac: 0, pad: 0, phone: 0)
     public static let columnGap = Layout.pick(tv: 24, mac: 32, pad: 28, phone: 0)
 
-    /// Two columns once a page is wide enough for two readable lines.
+    /// Two columns once a page is wide enough for two readable lines (an
+    /// iPad upright, iPhone Duo open, a Mac window); a phone's one column
+    /// is never that wide.
     public static func columns(in width: CGFloat) -> Int {
-        width >= Layout.pick(tv: 1200, mac: 900, pad: 900, phone: 10_000) ? 2 : 1
+        width >= Layout.pick(tv: 1200, mac: 760, pad: 640, phone: 640) ? 2 : 1
     }
 }

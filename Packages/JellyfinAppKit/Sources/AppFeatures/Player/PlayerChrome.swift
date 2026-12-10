@@ -54,7 +54,6 @@ extension Flash {
 /// scaled a new one in over the old.)
 struct FlashView: View {
     let flash: Flash?
-    private let scale: CGFloat = Platform.isTV ? 1 : 0.6
 
     var body: some View {
         ZStack {
@@ -67,30 +66,30 @@ struct FlashView: View {
                 .frame(maxWidth: .infinity, alignment: alignment(edge))
             }
         }
-        .padding(.horizontal, Platform.isTV ? 220 : 48)
+        .padding(.horizontal, OverlayMetrics.flashInset)
         .frame(maxHeight: .infinity)
-        .animation(.spring(duration: 0.25), value: flash?.edge)
+        .animation(Motion.change, value: flash?.edge)
         .allowsHitTesting(false)
     }
 
     private func badge(_ flash: Flash) -> some View {
-        VStack(spacing: 12 * scale) {
+        VStack(spacing: OverlayMetrics.flashGap) {
             Image(systemName: flash.symbol)
-                .font(.system(size: (flash.edge == .center ? 64 : 48) * scale, weight: .semibold))
+                .font(.flashSymbol(center: flash.edge == .center))
                 .symbolEffect(.bounce, value: flash.count)
                 .foregroundStyle(.white)
-                .frame(width: 150 * scale, height: 150 * scale)
-                .background(Color.black.opacity(0.55), in: .circle)
-                .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 2))
+                .frame(width: OverlayMetrics.flashDisc, height: OverlayMetrics.flashDisc)
+                .background(Color.black.opacity(Dim.tertiary), in: .circle)
+                .overlay(Circle().stroke(.white.opacity(Dim.trace), lineWidth: 2))
             if flash.count > 1, flash.edge != .center {
                 Text("\(flash.edge == .leading ? "−" : "+")\(flash.count * 10) s")
-                    .font(.system(size: 28 * scale, weight: .semibold).monospacedDigit())
+                    .font(.flashCount)
                     .foregroundStyle(.white)
                     .contentTransition(.numericText())
-                    .shadow(color: .black.opacity(0.6), radius: 6)
+                    .shadow(color: .black.opacity(Dim.secondary), radius: 6)
             }
         }
-        .animation(.snappy(duration: 0.2), value: flash.count)
+        .animation(Motion.change, value: flash.count)
     }
 
     private func alignment(_ edge: Flash.Edge) -> Alignment {
@@ -111,18 +110,17 @@ struct PlayerNotice: View {
         VStack {
             if let words {
                 Text(words)
-                    .font(Platform.isTV ? .callout : .subheadline)
+                    .font(.detailText)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, Platform.isTV ? 28 : 16)
-                    .padding(.vertical, Platform.isTV ? 14 : 9)
-                    .overVideoPanel(cornerRadius: Platform.isTV ? 24 : 16)
+                    .padding(OverlayMetrics.noticeInset)
+                    .overVideoPanel(cornerRadius: OverlayMetrics.noticeRadius)
                     .accessibilityIdentifier("player.notice")
                     .transition(.opacity)
             }
         }
-        .padding(.top, Platform.isTV ? 70 : 24)
+        .padding(.top, OverlayMetrics.noticeTop)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.easeInOut(duration: 0.25), value: words)
+        .animation(Motion.change, value: words)
         .allowsHitTesting(false)
     }
 }
@@ -131,10 +129,10 @@ struct PlayerNotice: View {
 struct ChromeScrim: View {
     var body: some View {
         LinearGradient(stops: [
-            .init(color: .black.opacity(0.55), location: 0),
+            .init(color: .black.opacity(Dim.tertiary), location: 0),
             .init(color: .clear, location: 0.22),
             .init(color: .clear, location: 0.5),
-            .init(color: .black.opacity(0.85), location: 1),
+            .init(color: .black.opacity(Dim.secondary), location: 1),
         ], startPoint: .top, endPoint: .bottom)
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -169,13 +167,13 @@ struct CompassChrome: View {
             Spacer(minLength: 0)
             if let segment {
                 Text(segment)
-                    .font(.callout.weight(.semibold))
+                    .font(.detailText.weight(.semibold))
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, Space.xl)
+                    .padding(.vertical, Space.m)
                     .background(theme.accent, in: .capsule)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.bottom, full ? 28 : 0)
+                    .padding(.bottom, full ? Space.xl : 0)
                     .accessibilityIdentifier("edge.right")
             }
             if full {
@@ -194,9 +192,9 @@ struct CompassChrome: View {
                         .opacity(scrubTime == nil ? 1 : 0)
                         .accessibilityIdentifier("edge.down")
                 }
-                .font(.system(size: 30, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.68))
-                .padding(.top, 12)
+                .font(.overlayClock)
+                .foregroundStyle(.white.opacity(Dim.secondary))
+                .padding(.top, Space.m)
             }
         }
         .allowsHitTesting(false)
@@ -234,14 +232,14 @@ private struct Hint: View {
     var detail: String? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 22, weight: .bold)).opacity(0.7)
+        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+            Image(systemName: symbol).font(.overlayHintSymbol).opacity(Dim.secondary)
             Text(title).fontWeight(.medium)
-            if let detail { Text(detail).opacity(0.6) }
+            if let detail { Text(detail).opacity(Dim.secondary) }
         }
-        .font(.system(size: 30))
-        .foregroundStyle(.white.opacity(0.75))
-        .shadow(color: .black.opacity(0.5), radius: 8)
+        .font(.overlayHint)
+        .foregroundStyle(.white.opacity(Dim.secondary))
+        .shadow(color: .black.opacity(Dim.tertiary), radius: 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(detail ?? "")
@@ -264,15 +262,15 @@ struct Timeline: View {
     private static let thumbSize = CGSize(width: 384 * Layout.pillScale, height: 216 * Layout.pillScale)
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: Space.l) {
             GeometryReader { geo in
                 let width = geo.size.width
                 let shown = dragging ?? scrubTime
                 let played = fraction(time) * width
                 let head = fraction(shown ?? time) * width
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25))
-                    Capsule().fill(.white.opacity(shown == nil ? 1 : 0.45)).frame(width: max(8, played))
+                    Capsule().fill(.white.opacity(Dim.trace))
+                    Capsule().fill(.white.opacity(shown == nil ? 1 : Dim.tertiary)).frame(width: max(8, played))
                     if shown != nil {
                         Capsule().fill(.white).frame(width: 4, height: 34).offset(x: head - 2)
                     }
@@ -285,7 +283,7 @@ struct Timeline: View {
                 }
                 .frame(height: shown == nil ? 8 : 12)
                 .frame(maxHeight: .infinity)
-                .animation(.easeOut(duration: 0.12), value: shown == nil)
+                .animation(Motion.change, value: shown == nil)
                 .contentShape(.rect)
                 #if !os(tvOS)
                 .gesture(
@@ -305,16 +303,16 @@ struct Timeline: View {
                     Spacer()
                     Text("−" + max(.zero, duration - time).clockString)
                 }
-                .font(.callout.monospacedDigit().weight(.medium))
-                .foregroundStyle(.white.opacity(0.85))
+                .font(.detailText.monospacedDigit().weight(.medium))
+                .foregroundStyle(.white.opacity(Dim.secondary))
             }
         }
     }
 
     private func preview(_ at: Duration) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: Space.m) {
             ZStack {
-                Color.black.opacity(0.6)
+                Color.black.opacity(Dim.secondary)
                 if let scrubThumb {
                     Image(decorative: scrubThumb, scale: 1).resizable().aspectRatio(contentMode: .fill)
                 } else {
@@ -322,14 +320,14 @@ struct Timeline: View {
                 }
             }
             .frame(width: Self.thumbSize.width, height: Self.thumbSize.height)
-            .clipShape(.rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white, lineWidth: 3))
-            .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
+            .clipShape(.rect(cornerRadius: Radius.medium))
+            .overlay(RoundedRectangle(cornerRadius: Radius.medium).stroke(.white, lineWidth: 3))
+            .shadow(color: .black.opacity(Dim.tertiary), radius: 20, y: 8)
             Text(at.clockString)
-                .font(.headline.monospacedDigit())
+                .font(.lineTitle.monospacedDigit())
                 .foregroundStyle(.black)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.xs)
                 .background(.white, in: .capsule)
         }
         // A container of its own: an identifier on the bare stack was
@@ -352,7 +350,7 @@ struct Timeline: View {
 /// state from `\.isFocused`.
 struct BareButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+        configuration.label.opacity(configuration.isPressed ? Dim.secondary : 1)
     }
 }
 
@@ -368,34 +366,34 @@ struct FoundSubtitles: View {
         case .idle:
             EmptyView()
         case .searching:
-            HStack(spacing: 16) {
+            HStack(spacing: Space.l) {
                 ProgressView()
-                Text("Searching…").foregroundStyle(.white.opacity(0.75))
+                Text("Searching…").foregroundStyle(.white.opacity(Dim.secondary))
             }
-            .padding(20)
+            .padding(Space.xl)
             .focusable()
             .focused(focus, equals: .option("sub-searching"))
         case .adding(let name):
             // The server fetching it and adding it to the item: stays up until
             // it's on (then the card closes), or says why not.
-            HStack(spacing: 16) {
+            HStack(spacing: Space.l) {
                 ProgressView()
-                Text("Adding \u{201C}\(name)\u{201D}…").foregroundStyle(.white.opacity(0.75)).lineLimit(2)
+                Text("Adding \u{201C}\(name)\u{201D}…").foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(2)
             }
-            .padding(20)
+            .padding(Space.xl)
             .focusable()
             .focused(focus, equals: .option("sub-adding"))
         case .failed(let message):
             Text(message)
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.75))
+                .font(.detailText)
+                .foregroundStyle(.white.opacity(Dim.secondary))
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(20)
+                .padding(Space.xl)
                 .focusable()
                 .focused(focus, equals: .option("sub-failed"))
         case .results(let found):
             ScrollView {
-                VStack(spacing: 6) {
+                VStack(spacing: Space.s) {
                     ForEach(Array(found.enumerated()), id: \.element.id) { i, sub in
                         OptionRow(title: sub.name, detail: Self.detail(sub, best: i == 0), selected: controller.foundSubtitle?.id == sub.id,
                                   id: "found-\(sub.id)", focus: focus, highlighted: i == 0 && Self.isClearFit(sub)) {
@@ -403,8 +401,8 @@ struct FoundSubtitles: View {
                         }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, Space.m)
+                .padding(.vertical, Space.s)
             }
             .tvScrollClipDisabled()
             .frame(maxHeight: 560)
@@ -450,7 +448,7 @@ struct LanguagesCard: View {
     let close: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: Space.s) {
             column(controller.subtitleSearch == .idle ? "Subtitles" : "Found Subtitles") {
                 SubtitleOptions(controller: controller, focus: focus, close: close)
             }
@@ -458,11 +456,11 @@ struct LanguagesCard: View {
                 AudioOptions(controller: controller, focus: focus, close: close)
             }
         }
-        .padding(.vertical, 24)
-        .padding(.horizontal, 10)
-        .overVideoPanel(cornerRadius: 34)
+        .padding(.vertical, Space.xl)
+        .padding(.horizontal, Space.m)
+        .overVideoPanel(cornerRadius: Radius.large)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(duration: 0.3), value: controller.subtitleSearch)
+        .animation(Motion.change, value: controller.subtitleSearch)
         .onChange(of: controller.subtitleSearch) { _, now in
             // Searching → results: focus onto the best match.
             guard now != .idle else { return }
@@ -480,15 +478,15 @@ struct LanguagesCard: View {
     }
 
     private func column<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.m) {
             Text(title)
-                .font(.headline)
-                .foregroundStyle(.white.opacity(0.6))
-                .padding(.horizontal, 26)
+                .font(.lineTitle)
+                .foregroundStyle(.white.opacity(Dim.secondary))
+                .padding(.horizontal, Space.xl)
                 .contentTransition(.opacity)
             content()
         }
-        .frame(width: 620, alignment: .topLeading)
+        .frame(width: OverlayMetrics.column, alignment: .topLeading)
         .tvFocusSection()
     }
 
@@ -515,7 +513,7 @@ private struct SubtitleOptions: View {
         if controller.subtitleSearch == .idle {
             let rows = controller.subtitleOptions.count + 2 + (controller.foundSubtitle == nil ? 0 : 1)
             ScrollView {
-                VStack(spacing: 6) {
+                VStack(spacing: Space.s) {
                     OptionRow(title: "Off", detail: nil, selected: controller.selectedSubtitle == nil && controller.foundSubtitle == nil, id: "sub-off", focus: focus) {
                         Task { await controller.selectSubtitle(nil) }
                         close()
@@ -534,8 +532,8 @@ private struct SubtitleOptions: View {
                         Task { await controller.findSubtitles() }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, Space.m)
+                .padding(.vertical, Space.s)
             }
             .tvScrollClipDisabled()
             .frame(maxHeight: min(560, CGFloat(rows) * 84))
@@ -552,7 +550,7 @@ private struct AudioOptions: View {
     let close: () -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Space.s) {
             ForEach(controller.audioOptions) { track in
                 OptionRow(title: track.title, detail: track.detail, selected: controller.engine?.selectedAudioTrack == track.id, id: "audio-\(track.id)", focus: focus) {
                     Task { await controller.selectAudio(track.id) }
@@ -560,7 +558,7 @@ private struct AudioOptions: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Space.m)
     }
 }
 
@@ -608,8 +606,8 @@ struct MorePanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            HStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: Space.xxl) {
+            HStack(spacing: Space.l) {
                 ForEach(Self.tabs(controller)) { t in
                     Button { focus.wrappedValue = into(t) } label: { TabFace(title: t.title, selected: tab == t) }
                         .buttonStyle(BareButtonStyle())
@@ -625,12 +623,12 @@ struct MorePanel: View {
             // panel; what's longer (Playback's rows) scrolls inside it.
             Group {
                 switch tab {
-                case .info: ItemAbout(controller: controller).padding(.horizontal, 16)
+                case .info: ItemAbout(controller: controller).padding(.horizontal, Space.l)
                 case .upNext: UpNextRow(controller: controller, focus: focus, close: close)
                 case .playback:
                     ScrollView(.vertical) {
                         PlaybackOptions(controller: controller, focus: focus, close: close)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, Space.m)
                     }
                     .scrollIndicators(.hidden)
                 }
@@ -639,19 +637,19 @@ struct MorePanel: View {
             .frame(height: Self.contentHeight, alignment: .top)
             .transition(.opacity)
         }
-        .padding(.top, 40)
+        .padding(.top, Space.xxxl)
         // Pinned to the foot of the screen: the content in the title-safe
         // area, the dark under it running to the edges.
         .background {
             LinearGradient(stops: [.init(color: .black.opacity(0), location: 0),
-                                   .init(color: .black.opacity(0.8), location: 0.3),
-                                   .init(color: .black.opacity(0.88), location: 1)],
+                                   .init(color: .black.opacity(Dim.secondary), location: 0.3),
+                                   .init(color: .black.opacity(Dim.strong), location: 1)],
                            startPoint: .top, endPoint: .bottom)
-                .padding(.top, -90)
+                .padding(.top, -OverlayMetrics.scrimRise)
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .animation(.easeInOut(duration: 0.2), value: tab)
+        .animation(Motion.change, value: tab)
         .onChange(of: focus.wrappedValue) { _, now in if case .tab(let t) = now { tab = t } }
         .modifier(FocusOnAppear(focus: focus, target: .tab(.info)) { now in
             switch now {
@@ -679,13 +677,13 @@ struct MorePanel: View {
 
         var body: some View {
             Text(title)
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(focused ? Color.black : selected ? .white : .white.opacity(0.65))
-                .padding(.horizontal, 34)
-                .padding(.vertical, 14)
-                .background(focused ? Color.white : selected ? Color.white.opacity(0.18) : .clear, in: .capsule)
+                .font(.overlayTitle.weight(.semibold))
+                .foregroundStyle(focused ? Color.black : selected ? .white : .white.opacity(Dim.secondary))
+                .padding(.horizontal, Space.xxl)
+                .padding(.vertical, Space.l)
+                .background(focused ? Color.white : selected ? Color.white.opacity(Dim.wash) : .clear, in: .capsule)
                 .scaleEffect(focused ? 1.06 : 1)
-                .animation(.spring(duration: 0.22, bounce: 0.15), value: focused)
+                .animation(Motion.focus, value: focused)
         }
     }
 }
@@ -710,7 +708,7 @@ private struct UpNextRow: View {
 
     private func tiles(_ list: [BaseItem]) -> some View {
         let ends = controller.upNextEnds(list, now: app.queue.now)
-        return HStack(alignment: .top, spacing: 40) {
+        return HStack(alignment: .top, spacing: Space.xxxl) {
                 ForEach(Array(list.enumerated()), id: \.element.id) { i, next in
                     let words = ItemAbout.nextLines(next, after: controller.item)
                     let end = i < ends.count ? "ends \(ends[i].formatted(date: .omitted, time: .shortened))" : nil
@@ -718,15 +716,15 @@ private struct UpNextRow: View {
                         app.play(next)
                         close()
                     } label: {
-                        Tile(item: next, title: words.title, detail: [words.detail, end].compactMap { $0 }.joined(separator: " · "))
+                        Tile(item: next, title: words.title, detail: Facts.join([words.detail, end]))
                     }
                     .buttonStyle(BareButtonStyle())
                     .focused(focus, equals: .option("next-\(next.id)"))
                     .accessibilityIdentifier("option.next-\(next.id)")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 20)
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.xl)
     }
 
     /// Its clean art (an episode's show's, not a still), the words on the
@@ -738,25 +736,25 @@ private struct UpNextRow: View {
         @Environment(\.isFocused) private var focused
 
         var body: some View {
-            Artwork(item: item, kind: .backdrop, width: 400)
-                .frame(width: 400, height: 225)
+            Artwork(item: item, kind: .backdrop, width: OverlayMetrics.tile)
+                .frame(width: OverlayMetrics.tile, height: OverlayMetrics.tile * 9 / 16)
                 .overlay {
-                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: .black.opacity(0.88), location: 1)],
+                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: .black.opacity(Dim.strong), location: 1)],
                                    startPoint: .top, endPoint: .bottom)
                 }
                 .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.system(size: 32, weight: .semibold)).lineLimit(1)
-                        Text(detail).font(.system(size: 24)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(title).font(.overlayTitle.weight(.semibold)).lineLimit(1)
+                        Text(detail).font(.overlayDetail).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(1)
                     }
-                    .padding(18)
+                    .padding(Space.l)
                 }
-                .clipShape(.rect(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white, lineWidth: focused ? 5 : 0))
+                .clipShape(.rect(cornerRadius: Radius.medium))
+                .overlay(RoundedRectangle(cornerRadius: Radius.medium).stroke(.white, lineWidth: focused ? 5 : 0))
                 .foregroundStyle(.white)
                 .scaleEffect(focused ? 1.06 : 1)
-                .shadowWhen(focused, color: .black.opacity(0.45), radius: 22, y: 10)
-                .animation(.spring(duration: 0.22, bounce: 0.15), value: focused)
+                .shadowWhen(focused, color: .black.opacity(Dim.tertiary), radius: 22, y: 10)
+                .animation(Motion.focus, value: focused)
         }
     }
 }
@@ -780,45 +778,45 @@ private struct PlaybackOptions: View {
 
     var body: some View {
         let timer = app.sleepTimer
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: Space.xl) {
             if app.settings.speakersButton || app.settings.allowRemote {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: Space.xl) {
                     if app.settings.speakersButton {
                         // The system's own picker: it focuses and presents itself
                         // (a hidden one pressed from a button of ours didn't).
-                        HStack(spacing: 20) {
-                            SpeakerPickerButton(size: 66)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Speakers").font(.system(size: 34))
-                                Text("Choose where the sound plays").font(.system(size: 24)).foregroundStyle(.white.opacity(0.6))
+                        HStack(spacing: Space.xl) {
+                            SpeakerPickerButton(size: OverlayMetrics.rowControl)
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Speakers").font(.overlayTitle)
+                                Text("Choose where the sound plays").font(.overlayDetail).foregroundStyle(.white.opacity(Dim.secondary))
                             }
                         }
                     }
                     if app.settings.allowRemote {
                         // Not a button: where else this can be played from.
-                        HStack(spacing: 20) {
-                            Image(systemName: "iphone").font(.system(size: 40)).frame(width: 66)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Control this with your iPhone").font(.system(size: 34))
-                                Text("Open Bumper on an iPhone or iPad on this Wi-Fi").font(.system(size: 24)).foregroundStyle(.white.opacity(0.6))
+                        HStack(spacing: Space.xl) {
+                            Image(systemName: "iphone").font(.overlaySymbolLarge).frame(width: OverlayMetrics.rowControl)
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Control this with your iPhone").font(.overlayTitle)
+                                Text("Open Bumper on an iPhone or iPad on this Wi-Fi").font(.overlayDetail).foregroundStyle(.white.opacity(Dim.secondary))
                             }
                         }
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white.opacity(Dim.secondary))
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("player.remoteHint")
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .frame(width: 620, alignment: .topLeading)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.s)
+                .frame(width: OverlayMetrics.column, alignment: .topLeading)
                 .tvFocusSection()
             }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Space.s) {
                 Text("Stop Playing")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 4)
+                    .font(.detailText.weight(.semibold))
+                    .foregroundStyle(.white.opacity(Dim.tertiary))
+                    .padding(.horizontal, Space.xl)
+                    .padding(.bottom, Space.xs)
                 OptionRow(title: "Off", detail: nil, selected: !timer.isActive, id: "sleep-off", focus: focus) {
                     timer.reset()
                     close()
@@ -836,10 +834,10 @@ private struct PlaybackOptions: View {
                     close()
                 }
             }
-            .frame(width: 620, alignment: .topLeading)
+            .frame(width: OverlayMetrics.column, alignment: .topLeading)
             .tvFocusSection()
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Space.m)
     }
 }
 
@@ -891,39 +889,39 @@ private struct OptionRow: View {
         private var showsDetail: Bool { detail != nil && (!detailWhenFocused || expanded) }
 
         var body: some View {
-            HStack(spacing: 16) {
+            HStack(spacing: Space.l) {
                 Group {
                     if let symbol { Image(systemName: symbol) } else { Image(systemName: "checkmark").opacity(selected ? 1 : 0) }
                 }
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(focused ? Color.black : selected || highlighted ? theme.accent : .white.opacity(0.8))
-                .frame(width: 30)
+                .font(.overlaySymbol)
+                .foregroundStyle(focused ? Color.black : selected || highlighted ? theme.accent : .white.opacity(Dim.secondary))
+                .frame(width: OverlayMetrics.rowSymbol)
                 if let thumbnail { thumbnail }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 34, weight: selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(title).font(.overlayTitle.weight(selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
                     if let detail, showsDetail {
-                        Text(detail).font(.system(size: 24, weight: highlighted ? .bold : .medium))
-                            .foregroundStyle(focused ? Color.black.opacity(0.6) : highlighted ? theme.accent : .white.opacity(0.55))
+                        Text(detail).font(.overlayDetail.weight(highlighted ? .bold : .medium))
+                            .foregroundStyle(focused ? Color.black.opacity(Dim.secondary) : highlighted ? theme.accent : .white.opacity(Dim.tertiary))
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: Space.s)
                 if let trailing {
-                    Text(trailing).font(.system(size: 28, weight: .semibold).monospacedDigit()).opacity(0.7).contentTransition(.numericText())
+                    Text(trailing).font(.overlayValue).opacity(Dim.secondary).contentTransition(.numericText())
                 }
             }
             .foregroundStyle(focused ? .black : .white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, showsDetail ? 12 : 18)
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, showsDetail ? Space.m : Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(focused ? Color.white : selected ? Color.white.opacity(0.07) : .clear, in: .rect(cornerRadius: 18, style: .continuous))
-            .shadowWhen(focused, color: .black.opacity(0.35), radius: 16, y: 6)
-            .animation(.spring(duration: 0.22, bounce: 0.15), value: focused)
+            .background(focused ? Color.white : selected ? Color.white.opacity(Dim.wash) : .clear, in: .rect(cornerRadius: Radius.medium, style: .continuous))
+            .shadowWhen(focused, color: .black.opacity(Dim.trace), radius: 16, y: 6)
+            .animation(Motion.focus, value: focused)
             .onChange(of: focused) { _, now in
                 guard detailWhenFocused else { return }
-                withAnimation(.spring(duration: 0.32, bounce: 0.12)) { expanded = now }
+                withAnimation(Motion.change) { expanded = now }
             }
         }
     }
@@ -939,42 +937,41 @@ struct ItemAbout: View {
     var showsSide = true
     @Environment(AppModel.self) private var app
 
-    private var tv: Bool { Platform.isTV }
     private var phone: Bool { Layout.device == .phone }
-    private var small: Font { tv ? .system(size: 27) : .footnote }
+    private var small: Font { .overlaySmall }
 
     var body: some View {
         let item = controller.item
-        let art: CGFloat = tv ? 300 : 120
-        let layout = phone ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
-                           : AnyLayout(HStackLayout(alignment: .top, spacing: tv ? 32 : 18))
+        let art = OverlayMetrics.aboutArt
+        let layout = phone ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.l))
+                           : AnyLayout(HStackLayout(alignment: .top, spacing: OverlayMetrics.sideGap))
         layout {
-            HStack(alignment: .top, spacing: tv ? 28 : 14) {
+            HStack(alignment: .top, spacing: OverlayMetrics.aboutGap) {
                 // You're watching it: its own still, never hidden as a spoiler.
                 let kind: ArtworkKind = item.kind == .episode ? .still : .backdrop
                 Artwork(ArtworkSource.resolve(item, kind), kind: kind, width: art)
                     .frame(width: art, height: art * 9 / 16)
-                    .clipShape(.rect(cornerRadius: tv ? 14 : 8))
-                VStack(alignment: .leading, spacing: tv ? 4 : 2) {
-                    Text(Self.facts(item)).font(small).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                    .clipShape(.rect(cornerRadius: OverlayMetrics.artRadius))
+                VStack(alignment: .leading, spacing: OverlayMetrics.lineGap) {
+                    Text(Self.facts(item)).font(small).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(1)
                     if showsName {
-                        Text(item.name ?? "").font(tv ? .system(size: 34, weight: .semibold) : .subheadline.weight(.semibold)).lineLimit(2)
+                        Text(item.name ?? "").font(.overlayTitle.weight(.semibold)).lineLimit(2)
                     }
                     if let overview = item.overview {                     // you're watching it: no spoiler
-                        Text(overview).font(small).foregroundStyle(.white.opacity(0.85)).lineLimit(tv ? 5 : 4)
+                        Text(overview).font(small).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(OverlayMetrics.proseLines)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, tv ? 6 : 4)
+                            .padding(.top, OverlayMetrics.lineGap)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if showsSide, sleepStop != nil || controller.upNext != nil || Self.starring(item) != nil || Self.director(item) != nil {
                 side(item)
-                    .frame(width: phone || controller.upNext != nil && sleepStop == nil ? nil : (tv ? 400 : 240), alignment: .leading)
+                    .frame(width: phone || controller.upNext != nil && sleepStop == nil ? nil : OverlayMetrics.side, alignment: .leading)
                     .frame(maxHeight: phone ? nil : .infinity, alignment: .topLeading)   // the divider runs the band's height
-                    .padding(.leading, phone ? 0 : (tv ? 28 : 16))
+                    .padding(.leading, OverlayMetrics.sideInset)
                     .overlay(alignment: .leading) {
-                        if !phone { Rectangle().fill(.white.opacity(0.14)).frame(width: 1) }
+                        if !phone { Rectangle().fill(.white.opacity(Dim.wash)).frame(width: 1) }
                     }
             }
         }
@@ -986,7 +983,7 @@ struct ItemAbout: View {
     /// or, with nothing after it, who's in it.
     @ViewBuilder private func side(_ item: BaseItem) -> some View {
         if let stop = sleepStop {
-            HStack(alignment: .top, spacing: tv ? 14 : 8) {
+            HStack(alignment: .top, spacing: OverlayMetrics.artInset) {
                 Image(systemName: "moon.zzz").font(small.weight(.semibold))
                 lines("Sleep Timer", stop, nil)
             }
@@ -995,21 +992,21 @@ struct ItemAbout: View {
             // (the show's art for an unwatched episode, so no spoiler), its
             // name over the foot of it.
             let words = Self.nextLines(next, after: item)
-            let width: CGFloat = tv ? 300 : (phone ? 200 : 160)
+            let width = OverlayMetrics.nextArt
             Artwork(item: next, kind: .landscape, width: width)
                 .frame(width: width, height: width * 9 / 16)
                 .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, .black.opacity(Dim.secondary)], startPoint: .center, endPoint: .bottom)
                 }
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Up Next").font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
+                        Text("Up Next").font(.fineText.weight(.semibold)).foregroundStyle(.white.opacity(Dim.secondary))
                         Text(words.title).font(small.weight(.semibold)).lineLimit(2)
-                        if let detail = words.detail { Text(detail).font(.caption2).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
+                        if let detail = words.detail { Text(detail).font(.fineText).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(1) }
                     }
-                    .padding(tv ? 14 : 8)
+                    .padding(OverlayMetrics.artInset)
                 }
-                .clipShape(.rect(cornerRadius: tv ? 14 : 8))
+                .clipShape(.rect(cornerRadius: OverlayMetrics.artRadius))
         } else if let starring = Self.starring(item) {
             lines("Starring", starring, Self.director(item).map { "Directed by \($0)" })
         } else if let director = Self.director(item) {
@@ -1018,10 +1015,10 @@ struct ItemAbout: View {
     }
 
     private func lines(_ label: String, _ title: String, _ detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(small).foregroundStyle(.white.opacity(0.6))
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(label).font(small).foregroundStyle(.white.opacity(Dim.secondary))
             Text(title).font(small.weight(.semibold)).lineLimit(2)
-            if let detail { Text(detail).font(small).foregroundStyle(.white.opacity(0.6)).lineLimit(1) }
+            if let detail { Text(detail).font(small).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(1) }
         }
     }
 
@@ -1050,7 +1047,7 @@ struct ItemAbout: View {
         if episode, let series = item.seriesName { parts.append(series) }
         if let label = item.episodeLabel { parts.append(label) }
         if !episode, let year = item.productionYear { parts.append(String(year)) }
-        if let runtime = item.runtime { parts.append(MetadataLine.runtimeString(runtime)) }
+        if let runtime = item.runtime { parts.append(Facts.runtime(runtime)) }
         if let rating = item.officialRating, !rating.isEmpty { parts.append(rating) }
         if !episode, let genres = item.genres, !genres.isEmpty { parts.append(genres.prefix(2).joined(separator: ", ")) }
         return parts.joined(separator: " · ")
@@ -1064,9 +1061,9 @@ struct ItemAbout: View {
         case .episode:
             let sameShow = next.seriesId != nil && next.seriesId == item.seriesId
             let label = sameShow && next.parentIndexNumber == item.parentIndexNumber ? next.indexNumber.map { "E\($0)" } : next.episodeLabel
-            return ([label, name].compactMap { $0 }.joined(separator: " · "), sameShow ? nil : next.seriesName)
+            return (Facts.join([label, name]), sameShow ? nil : next.seriesName)
         case .movie:
-            return (name, ["Film", next.productionYear.map(String.init)].compactMap { $0 }.joined(separator: " · "))
+            return (name, Facts.join(["Film", next.productionYear.map(String.init)]))
         default:
             return (name, next.productionYear.map(String.init))
         }

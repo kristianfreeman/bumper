@@ -106,15 +106,15 @@ struct SidebarProfileHeader: ViewModifier {
             Menu {
                 ProfileMenuItems(app: app)
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     UserAvatar(size: 36).environment(app)
-                    Text(app.session?.account.userName ?? "Profile").font(.headline).foregroundStyle(.primary).lineLimit(1)
+                    Text(app.session?.account.userName ?? "Profile").font(.lineTitle).foregroundStyle(.primary).lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .padding(.vertical, 6)
+            .padding(.vertical, Space.s)
             .accessibilityIdentifier("sidebar.profile")
         }
     }
@@ -144,14 +144,14 @@ struct YouPage: View {
         }
         return Page(nil) {
             Button { navigate(.profile) } label: {
-                HStack(spacing: 16) {
+                HStack(spacing: Space.l) {
                     UserAvatar(size: 64).environment(app)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(app.session?.account.userName ?? "You").font(.title2.bold()).foregroundStyle(theme.primaryText)
-                        Text("Your profile").font(.subheadline).foregroundStyle(theme.secondaryText)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(app.session?.account.userName ?? "You").font(.pageTitleSmall).foregroundStyle(theme.primaryText)
+                        Text("Your profile").font(.lineSubtitle).foregroundStyle(theme.secondaryText)
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.7))
+                    Image(systemName: "chevron.right").font(.symbolSmall.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(Dim.secondary))
                 }
                 .contentShape(.rect)
             }

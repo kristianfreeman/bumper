@@ -31,6 +31,10 @@ is made for all of them, in the same change:
   rows, shadows, blurs, `GeometryReader`, raw font sizes or per-device
   numbers in a screen) and runs before `scripts/test.sh fast`. A new need
   is a new primitive, not a one-off; its README says why and how.
+- Below them, the tokens (`Primitives/Tokens.swift`): a `Font` token, a
+  `Space` step, a `Radius`, a `Dim` and a `Motion` — never a system text
+  style, a raw padding, radius, opacity or animation curve. The linter
+  holds every screen to them, full-screen media and the primitives too.
 - Pages read their width from `@Environment(\.pageWidth)` (set around every
   page by the shared navigation stack and each tab). Never measure a page
   from its own content or keep its width as state.

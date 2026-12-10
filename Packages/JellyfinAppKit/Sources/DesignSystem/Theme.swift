@@ -201,7 +201,7 @@ extension Font {
         }
     }
     /// The line under a list line's name.
-    public static var lineSubtitle: Font { Layout.device == .mac ? .subheadline : .footnote }
+    public static var lineSubtitle: Font { (Layout.device == .mac ? Font.subheadline : Font.footnote).monospacedDigit() }
 
     /// The line under a page's title ("Five films arrived this week."):
     /// big on the TV, body size in a hand.
@@ -228,22 +228,23 @@ extension Font {
         default: .callout
         }
     }
-    // Text set at a size of its own, by what it's for. Each keeps the style it
+    // Text set at a size of its own, by what it's for. Figures are tabular
+    // (every digit one width), so counts, runtimes and times line up. Each keeps the style it
     // had on the TV, iPhone and iPad; on the Mac, where those styles come out
     // at 10–12 pt, each reads at the Mac's own sizes (13 to read, 11 below).
 
     /// Text to read that isn't the main thing: a description, an overview,
     /// an error, a value.
-    public static var detailText: Font { Layout.device == .mac ? .body : .callout }
+    public static var detailText: Font { (Layout.device == .mac ? Font.body : Font.callout).monospacedDigit() }
     /// A smaller line under something: a setting's explanation, a server.
-    public static var smallText: Font { Layout.device == .mac ? .subheadline : .footnote }
+    public static var smallText: Font { (Layout.device == .mac ? Font.subheadline : Font.footnote).monospacedDigit() }
     /// A small label: "Administrator", a status, "See All", a chevron.
-    public static var labelText: Font { Layout.device == .mac ? .subheadline : .caption }
+    public static var labelText: Font { (Layout.device == .mac ? Font.subheadline : Font.caption).monospacedDigit() }
     /// The smallest line: a button's caption, a tagline, a count.
-    public static var fineText: Font { Layout.device == .mac ? .subheadline : .caption2 }
+    public static var fineText: Font { (Layout.device == .mac ? Font.subheadline : Font.caption2).monospacedDigit() }
 
     /// A card's name.
     public static var cardTitle: Font { Layout.device == .mac ? .body : .caption }
     /// The line under a card's name.
-    public static var cardSubtitle: Font { Layout.device == .mac ? .subheadline : .caption2 }
+    public static var cardSubtitle: Font { (Layout.device == .mac ? Font.subheadline : Font.caption2).monospacedDigit() }
 }

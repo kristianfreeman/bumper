@@ -23,7 +23,7 @@ struct OnboardingView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.25), value: server)
+            .animation(Motion.change, value: server)
             .hidesNavigationBar()
         }
     }
@@ -43,7 +43,7 @@ private struct OnboardingHeader: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: Space.l) {
             if let eyebrow {
                 Text(eyebrow.uppercased())
                     .font(.labelText.weight(.bold)).tracking(2)
@@ -53,7 +53,7 @@ private struct OnboardingHeader: View {
                 .font(.system(size: Layout.pageTitle, weight: .bold))
                 .foregroundStyle(theme.primaryText)
             Text(lede)
-                .font(.title3)
+                .font(.sectionTitle)
                 .foregroundStyle(theme.secondaryText)
                 .frame(maxWidth: 820, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -86,32 +86,32 @@ private struct ServerRowFace: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 24) {
+        HStack(spacing: Space.xl) {
             Image(systemName: symbol)
                 .font(.system(size: 30, weight: .semibold))
                 .frame(width: 72, height: 72)
-                .background(focused ? Color.black.opacity(0.08) : theme.primaryText.opacity(0.08), in: .circle)
+                .background(focused ? Color.black.opacity(Dim.wash) : theme.primaryText.opacity(Dim.wash), in: .circle)
                 .foregroundStyle(focused ? .black : theme.primaryText)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.headline)
-                Text(detail).font(.detailText).opacity(0.65)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(name).font(.lineTitle)
+                Text(detail).font(.detailText).opacity(Dim.secondary)
             }
             .lineLimit(1)
             Spacer(minLength: 20)
             if busy {
                 ProgressView()
             } else {
-                Image(systemName: "arrow.right").font(.headline).opacity(focused ? 1 : 0)
+                Image(systemName: "arrow.right").font(.symbol).opacity(focused ? 1 : 0)
             }
         }
         .foregroundStyle(focused ? .black : theme.primaryText)
-        .padding(.horizontal, 22)
-        .padding(.vertical, 18)
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, Space.l)
         .frame(maxWidth: 820)
-        .background(focused ? Color.white : theme.primaryText.opacity(0.08), in: .rect(cornerRadius: 28))
+        .background(focused ? Color.white : theme.primaryText.opacity(Dim.wash), in: .rect(cornerRadius: Radius.large))
         .scaleEffect(focused ? 1.04 : 1)
-        .shadowWhen(focused, color: .black.opacity(0.35), radius: 20, y: 10)
-        .animation(.spring(duration: 0.3, bounce: 0.2), value: focused)
+        .shadowWhen(focused, color: .black.opacity(Dim.trace), radius: 20, y: 10)
+        .animation(Motion.focus, value: focused)
     }
 }
 
@@ -133,12 +133,12 @@ struct ServerConnectView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: 40) {
+            VStack(alignment: .leading, spacing: Space.xxxl) {
                 OnboardingHeader(
                     title: "Welcome to \(Brand.displayName)",
                     lede: "\(Brand.displayName) plays straight from your Jellyfin server. It's usually right here on your network — pick it below."
                 )
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: Space.l) {
                     if !app.accounts.servers.isEmpty {
                         SectionLabel("Used before")
                         ForEach(app.accounts.servers) { s in
@@ -153,7 +153,7 @@ struct ServerConnectView: View {
                             .accessibilityIdentifier("onboarding.server.\(d.id)")
                     }
                     if fresh.isEmpty {
-                        HStack(spacing: 16) {
+                        HStack(spacing: Space.l) {
                             if !searched || discovered.isEmpty { ProgressView() }
                             Text(searched ? "Still looking. If it's on another network, type its address." : "Looking…")
                                 .font(.detailText).foregroundStyle(theme.secondaryText)
@@ -162,7 +162,7 @@ struct ServerConnectView: View {
                     }
                 }
                 .tvFocusSection()
-                HStack(spacing: 18) {
+                HStack(spacing: Space.l) {
                     Pill("Type an Address", systemImage: "keyboard", size: .small, alwaysShowsTitle: true) { typing = true }
                         .accessibilityIdentifier("onboarding.address")
                     if connecting != nil && fresh.allSatisfy({ $0.address != connecting }) { ProgressView() }
@@ -177,7 +177,7 @@ struct ServerConnectView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Layout.horizontalMargin)
-        .padding(.top, 90)
+        .padding(.top, Space.huge)
         .alert("Server address", isPresented: $typing) {
             TextField("192.168.1.10:8096", text: $address)
                 .textContentType(.URL)
@@ -230,7 +230,7 @@ private struct SectionLabel: View {
     @Environment(\.theme) private var theme
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).font(.headline).foregroundStyle(theme.secondaryText).padding(.top, 6)
+        Text(text).font(.lineTitle).foregroundStyle(theme.secondaryText).padding(.top, Space.s)
     }
 }
 
@@ -251,7 +251,7 @@ struct SignInView: View {
     var body: some View {
         // Side by side on the TV, Mac and iPad; stacked on a phone. (The
         // card used to squeeze the left column and its buttons.)
-        let layout = Layout.device == .phone ? AnyLayout(VStackLayout(alignment: .leading, spacing: 32)) : AnyLayout(HStackLayout(alignment: .top, spacing: Layout.device == .tv ? 90 : 48))
+        let layout = Layout.device == .phone ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xxl)) : AnyLayout(HStackLayout(alignment: .top, spacing: Layout.device == .tv ? 90 : 48))
         ScrollView {
         layout {
             VStack(alignment: .leading, spacing: Layout.shelfSpacing + 8) {
@@ -270,7 +270,7 @@ struct SignInView: View {
                         }
                     }
                 }
-                HStack(spacing: 18) {
+                HStack(spacing: Space.l) {
                     Pill(users.isEmpty ? "Sign In" : "Someone Else", systemImage: "person.badge.key", size: .small,
                          prominent: users.isEmpty && loadedUsers, alwaysShowsTitle: true) {
                         username = ""
@@ -392,29 +392,29 @@ private struct ProfileFace: View {
     private let size: CGFloat = Platform.isTV ? 170 : 110
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: Space.xl) {
             ZStack {
                 Monogram(user.name ?? "?", size: size)
                 if let tag = user.primaryImageTag {
                     let px = Int(size * scale)
                     RemoteImage(request: ImageRequest(url: app.accounts.client(for: server).userImageURL(userId: user.id, tag: tag, size: px), maxPixelSize: px))
                 }
-                if busy { Circle().fill(.black.opacity(0.4)); ProgressView() }
+                if busy { Circle().fill(.black.opacity(Dim.tertiary)); ProgressView() }
             }
             .frame(width: size, height: size)
             .clipShape(.circle)
             .overlay { Circle().strokeBorder(theme.colorScheme == .light ? theme.primaryText : .white, lineWidth: focused ? 6 : 0) }
             .scaleEffect(focused ? 1.1 : 1)
-            .shadowWhen(focused, color: .black.opacity(0.4), radius: 24, y: 12)
+            .shadowWhen(focused, color: .black.opacity(Dim.tertiary), radius: 24, y: 12)
             Text(user.name ?? "")
-                .font(.headline)
+                .font(.lineTitle)
                 .foregroundStyle(focused ? theme.primaryText : theme.secondaryText)
                 .lineLimit(1)
             Text(user.hasPassword == false ? " " : "Password")
-                .font(.fineText).foregroundStyle(theme.secondaryText.opacity(0.7))
+                .font(.fineText).foregroundStyle(theme.secondaryText.opacity(Dim.secondary))
         }
         .frame(width: size + 40)
-        .animation(.spring(duration: 0.3, bounce: 0.2), value: focused)
+        .animation(Motion.focus, value: focused)
     }
 
 }
@@ -425,17 +425,17 @@ private struct QuickConnectCard: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: Space.xl) {
             Label("Quick Connect", systemImage: "iphone.radiowaves.left.and.right")
-                .font(.headline).foregroundStyle(theme.primaryText)
-            HStack(spacing: 10) {
+                .font(.lineTitle).foregroundStyle(theme.primaryText)
+            HStack(spacing: Space.m) {
                 ForEach(Array(code.enumerated()), id: \.offset) { _, c in
                     if c == " " { Color.clear.frame(width: 14, height: 1) } else {
                     Text(String(c))
                         .font(.system(size: Platform.isTV ? 64 : 40, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(theme.primaryText)
                         .frame(width: Platform.isTV ? 64 : 42, height: Platform.isTV ? 92 : 60)
-                        .background(theme.primaryText.opacity(0.08), in: .rect(cornerRadius: 16))
+                        .background(theme.primaryText.opacity(Dim.wash), in: .rect(cornerRadius: Radius.medium))
                     }
                 }
             }
@@ -447,8 +447,8 @@ private struct QuickConnectCard: View {
                 .frame(maxWidth: 520, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(40)
-        .background(theme.surface.opacity(0.55), in: .rect(cornerRadius: 36))
-        .padding(.top, 60)
+        .padding(Space.xxxl)
+        .background(theme.surface.opacity(Dim.tertiary), in: .rect(cornerRadius: Radius.large))
+        .padding(.top, Space.huge)
     }
 }

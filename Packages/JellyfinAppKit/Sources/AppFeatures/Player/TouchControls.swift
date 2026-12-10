@@ -55,9 +55,9 @@ struct TouchControls: View {
                 menuRow
             }
         }
-        .padding(.horizontal, phone ? 16 : 28)
+        .padding(.horizontal, TouchMetrics.margin)
         .padding(.top, style == .menus ? 14 : short ? 8 : 4)
-        .padding(.bottom, style == .menus ? 0 : short ? 6 : phone ? 4 : 20)
+        .padding(.bottom, style == .menus ? 0 : TouchMetrics.bottom(short: short))
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)                      // glass and menus, dark over the picture
     }
@@ -65,12 +65,12 @@ struct TouchControls: View {
     // MARK: Top
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: Space.m) {
             glassButton("xmark", "Close", size: 17) { close() }
                 .accessibilityIdentifier("player.close")
-            VStack(alignment: .leading, spacing: 1) {
-                if let kicker { Text(kicker).font(.labelText.weight(.semibold)).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
-                Text(controller.item.name ?? "").font(phone ? .headline : .title3.weight(.semibold)).lineLimit(1)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                if let kicker { Text(kicker).font(.labelText.weight(.semibold)).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(1) }
+                Text(controller.item.name ?? "").font(.playerTitle).lineLimit(1)
             }
             Spacer(minLength: 0)
             if let split {
@@ -95,8 +95,8 @@ struct TouchControls: View {
                 Label("Untracked", systemImage: "infinity")
                     .font(.labelText.weight(.semibold))
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.white.opacity(0.85), in: .capsule)
+                    .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
+                    .background(.white.opacity(Dim.secondary), in: .capsule)
                     .accessibilityIdentifier("player.backgroundTag")
             }
         }
@@ -112,8 +112,8 @@ struct TouchControls: View {
     // MARK: Middle
 
     private var transport: some View {
-        let small: CGFloat = short ? 22 : phone ? 26 : 30
-        return HStack(spacing: short ? 56 : phone ? 40 : 64) {
+        let small = TouchMetrics.transportSymbol(short: short)
+        return HStack(spacing: TouchMetrics.transportGap(short: short)) {
             glassButton("gobackward.10", "Back 10 seconds", size: small) { Task { await controller.skip(by: .seconds(-10)) } }
             glassButton(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", size: small * 1.45) { controller.togglePlayPause() }
                 .accessibilityIdentifier("player.playPause")
@@ -138,20 +138,20 @@ struct TouchControls: View {
     }
 
     private var menuRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Space.m) {
             Text(facts)
                 .font(.labelText.weight(.medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.white.opacity(Dim.secondary))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 8)
             languagesMenu
             if !docked {
                 // Docked, More is the panel below.
-                HStack(spacing: 6) {
+                HStack(spacing: Space.s) {
                     glassButton(controller.isBackground || app.sleepTimer.isActive ? "ellipsis.circle.fill" : "ellipsis.circle", "More", size: 15) { showsMore = true }
                     if let left = app.sleepTimer.shortLabel, !phone || !short {
-                        Text(left).font(.labelText.weight(.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                        Text(left).font(.labelText.weight(.semibold).monospacedDigit()).foregroundStyle(.white.opacity(Dim.secondary))
                     }
                 }
                 .accessibilityIdentifier("control.more")
@@ -189,7 +189,7 @@ struct TouchControls: View {
             if !controller.audioOptions.isEmpty {
                 Picker("Audio", selection: Binding(get: { controller.engine?.selectedAudioTrack }, set: { id in if let id { Task { await controller.selectAudio(id) } } })) {
                     ForEach(controller.audioOptions) { track in
-                        Text([track.title, track.detail ?? track.codec?.uppercased()].compactMap { $0 }.joined(separator: " · ")).tag(Int?.some(track.id))
+                        Text(Facts.join([track.title, track.detail ?? track.codec?.uppercased()])).tag(Int?.some(track.id))
                     }
                 }
                 .pickerStyle(.inline)
@@ -221,7 +221,7 @@ struct TouchControls: View {
     /// alone, as on the TV: a lit button read as a selected one.
     private func glassFace(_ symbol: String, size: CGFloat) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: size, weight: .semibold))
+            .font(.glassSymbol(size))
             .contentTransition(.symbolEffect(.replace))
             .foregroundStyle(.white)
             .frame(width: max(40, size * 2.4), height: max(40, size * 2.4))
@@ -240,13 +240,13 @@ struct FindSubtitlesSheet: View {
             Group {
                 switch controller.subtitleSearch {
                 case .idle, .searching:
-                    VStack(spacing: 14) {
+                    VStack(spacing: Space.l) {
                         ProgressView()
                         Text("Searching…").foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .adding(let name):
-                    VStack(spacing: 14) {
+                    VStack(spacing: Space.l) {
                         ProgressView()
                         Text("Adding \u{201C}\(name)\u{201D}…").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
@@ -260,7 +260,7 @@ struct FindSubtitlesSheet: View {
                             Task { if await controller.use(sub) { done() } }
                         } label: {
                             HStack {
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: Space.xs) {
                                     Text(sub.name).lineLimit(2)
                                     Text(FoundSubtitles.detail(sub, best: i == 0)).font(.labelText.weight(i == 0 && FoundSubtitles.isClearFit(sub) ? .bold : .regular))
                                         .foregroundStyle(i == 0 && FoundSubtitles.isClearFit(sub) ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))

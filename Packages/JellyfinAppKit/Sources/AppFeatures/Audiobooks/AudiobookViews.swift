@@ -107,78 +107,36 @@ struct AudiobookDetailView: View {
     let bookId: String
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
-    @Environment(\.pageWidth) private var width
     @State private var book: Audiobook?
     @FocusState private var playFocused: Bool
 
-    /// The cover beside the details (TV, Mac, iPad); above them on a phone.
-    private var wide: Bool { width > 900 }
-
     var body: some View {
-        ZStack {
-            theme.backgroundGradient.ignoresSafeArea()
+        Page(nil) {
             if let book {
-                if wide {
-                    let cover = min(520, width * 0.36)
-                    HStack(alignment: .top, spacing: Platform.isTV ? 80 : 48) {
-                        coverArt(book, size: cover)
-                        details(book, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                Masthead(book.card, title: book.title, facts: facts(book)) {
+                    if let author = book.author { Text(author).font(.sectionTitle).foregroundStyle(theme.secondaryText) }
+                } actions: {
+                    Pill(primaryTitle(book), systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { app.listen(book) }
+                        .focused($playFocused)
+                        .accessibilityIdentifier("audiobook.play")
+                    if book.resumePosition != nil {
+                        Pill("Start Over", systemImage: "gobackward", alwaysShowsTitle: true) { app.listen(book, from: 0) }
+                            .accessibilityIdentifier("audiobook.startOver")
                     }
-                    .padding(.horizontal, Layout.horizontalMargin)
-                    .padding(.top, Platform.isTV ? 60 : 30)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 22) {
-                            coverArt(book, size: min(width * 0.72, 340))
-                            details(book, alignment: .center)
-                        }
-                        .padding(.horizontal, Layout.horizontalMargin)
-                        .padding(.vertical, 20)
+                }
+                if let overview = book.overview { TitleProse(overview) }
+                if !book.chapters.isEmpty {
+                    PageSection("Chapters", subtitle: "Select one to listen from there.") {
+                        ChapterList(book: book, current: nil, scrolls: false) { app.listen(book, from: $0.start) }
                     }
                 }
             } else {
-                ProgressView()
+                WaitingLines(8, single: true)
             }
         }
         .task {
             book = await app.audiobook(id: bookId)
             playFocused = true
-        }
-        .hidesNavigationBar()
-    }
-
-    private func coverArt(_ book: Audiobook, size: CGFloat) -> some View {
-        Artwork(item: book.card, kind: .poster, width: size)
-            .frame(width: size, height: size)
-            .clipShape(.rect(cornerRadius: Platform.isTV ? 24 : 12))
-            .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
-    }
-
-    private func details(_ book: Audiobook, alignment: HorizontalAlignment) -> some View {
-        let text: TextAlignment = alignment == .center ? .center : .leading
-        return VStack(alignment: alignment, spacing: Platform.isTV ? 22 : 16) {
-            VStack(alignment: alignment, spacing: 8) {
-                Text(book.title).font(.title.bold()).foregroundStyle(theme.primaryText).lineLimit(3).multilineTextAlignment(text)
-                if let author = book.author { Text(author).font(.title3).foregroundStyle(theme.secondaryText) }
-                Text(facts(book)).font(.detailText).foregroundStyle(theme.secondaryText).multilineTextAlignment(text)
-            }
-            HStack(spacing: Platform.isTV ? 24 : 12) {
-                Pill(primaryTitle(book), systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { app.listen(book) }
-                    .focused($playFocused)
-                    .accessibilityIdentifier("audiobook.play")
-                if book.resumePosition != nil {
-                    Pill("Start Over", systemImage: "gobackward", alwaysShowsTitle: true) { app.listen(book, from: 0) }
-                        .accessibilityIdentifier("audiobook.startOver")
-                }
-            }
-            if let overview = book.overview {
-                Text(overview).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(wide ? 3 : 6)
-                    .multilineTextAlignment(text).frame(maxWidth: 1000, alignment: alignment == .center ? .center : .leading)
-            }
-            if !book.chapters.isEmpty {
-                ChapterList(book: book, current: nil, scrolls: wide) { app.listen(book, from: $0.start) }
-            }
         }
     }
 
@@ -192,7 +150,7 @@ struct AudiobookDetailView: View {
         if !book.chapters.isEmpty { parts.append("\(book.chapters.count) chapters") }
         if let t = book.resumePosition { parts.append("\(hoursMinutes(book.duration - t)) left") }
         if let year = book.year { parts.append(String(year)) }
-        return parts.joined(separator: " · ")
+        return Facts.join(parts)
     }
 }
 
@@ -219,9 +177,9 @@ struct ChapterList: View {
 
     var body: some View {
         if scrolls {
-            ScrollView { rows }
+            ScrollView { rows.padding(.vertical, Space.s) }
                 .tvScrollClipDisabled()
-                .frame(maxHeight: 420, alignment: .top)
+                .frame(maxHeight: NowPlayingMetrics.chaptersHeight, alignment: .top)
                 .defaultFocus($focused, current ?? 0)
                 .task { if let current { focused = current } }     // opened over the player: start on the chapter playing
         } else {
@@ -229,48 +187,17 @@ struct ChapterList: View {
         }
     }
 
+    private struct Entry: Identifiable { let id: Int; let chapter: Audiobook.Chapter }
+
     private var rows: some View {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(book.chapters.enumerated()), id: \.offset) { i, chapter in
-                    Button { select(chapter) } label: {
-                        ChapterRow(index: i, title: chapter.title, range: book.chapterRange(i), current: i == current)
-                    }
-                    .buttonStyle(BareButtonStyle())
-                    .focused($focused, equals: i)
-                    .accessibilityIdentifier("chapter.\(i)")
-                }
-            }
-            .padding(.vertical, 10)
-    }
-}
-
-private struct ChapterRow: View {
-    let index: Int
-    let title: String
-    let range: ClosedRange<Double>
-    let current: Bool
-    @Environment(\.isFocused) private var focused
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        HStack(spacing: Platform.isTV ? 20 : 10) {
-            Group {
-                if current { Image(systemName: "speaker.wave.2.fill") } else { Text("\(index + 1)").monospacedDigit() }
-            }
-            .frame(width: Platform.isTV ? 36 : 24)
-            .foregroundStyle(focused ? .black : current ? theme.accent : .secondary)
-            Text(title).lineLimit(1).fontWeight(current ? .semibold : .regular)
-            Spacer()
-            Text(clock(range.lowerBound)).monospacedDigit().opacity(0.6)
-            Text(hoursMinutes(range.upperBound - range.lowerBound)).opacity(0.6).frame(width: Platform.isTV ? 130 : 76, alignment: .trailing)
+        LineList(book.chapters.enumerated().map { Entry(id: $0.offset, chapter: $0.element) }, single: true) { entry in
+            let range = book.chapterRange(entry.id)
+            Line(entry.chapter.title, leading: entry.id == current ? .playing : .number("\(entry.id + 1)"), opens: false,
+                 detail: Facts.join([clock(range.lowerBound), hoursMinutes(range.upperBound - range.lowerBound)]),
+                 emphasised: entry.id == current) { select(entry.chapter) }
+                .focused($focused, equals: entry.id)
+                .accessibilityIdentifier("chapter.\(entry.id)")
         }
-        .font(.detailText)
-        .foregroundStyle(focused ? .black : .primary)
-        .padding(.horizontal, Platform.isTV ? 20 : 12)
-        .padding(.vertical, 14)
-        .background(focused ? Color.white : Color.white.opacity(0.06), in: .rect(cornerRadius: 16))
-        .scaleEffect(focused ? 1.02 : 1)
-        .animation(.spring(duration: 0.18), value: focused)
     }
 }
 
@@ -289,32 +216,24 @@ struct AudiobookNowPlayingView: View {
         let book = player.book
         ZStack {
             Color.black.ignoresSafeArea()
-            Artwork(item: book.card, kind: .poster, width: 600)
+            Artwork(item: book.card, kind: .poster, width: NowPlayingMetrics.bookCover)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scaleEffect(1.6)
-                .opacity(0.25)
+                .opacity(Dim.trace)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
-            LinearGradient(colors: [.black.opacity(0.3), .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            HStack(alignment: .center, spacing: 90) {
-                Artwork(item: book.card, kind: .poster, width: 600)
-                    .frame(width: 600, height: 600)
-                    .clipShape(.rect(cornerRadius: 28))
-                    .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
-                    .scaleEffect(player.isPlaying ? 1 : 0.94)
-                    .animation(.spring(duration: 0.4), value: player.isPlaying)
-                VStack(alignment: .leading, spacing: 34) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(book.title).font(.title2.bold()).foregroundStyle(.white).lineLimit(2)
-                        if let author = book.author { Text(author).font(.title3).foregroundStyle(.white.opacity(0.7)) }
-                    }
+            LinearGradient(colors: [.black.opacity(Dim.trace), .black.opacity(Dim.secondary)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            HStack(alignment: .center, spacing: NowPlayingMetrics.coverGap) {
+                NowPlayingCover(book.card, size: NowPlayingMetrics.bookCover, playing: player.isPlaying)
+                VStack(alignment: .leading, spacing: NowPlayingMetrics.blockGap) {
+                    NowPlayingTitles(book.title, byline: book.author)
                     progress
                     transport
                     options
                 }
-                .frame(maxWidth: 900, alignment: .leading)
+                .frame(maxWidth: NowPlayingMetrics.column, alignment: .leading)
             }
-            .padding(.horizontal, 100)
+            .padding(.horizontal, NowPlayingMetrics.margin)
             if showsChapters {
                 chapterPanel.transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -325,41 +244,35 @@ struct AudiobookNowPlayingView: View {
         .tvExitCommand {
             if showsChapters { showsChapters = false; focus = .chapters } else { app.showsAudiobook = false }
         }
-        .animation(.spring(duration: 0.3), value: showsChapters)
+        .animation(Motion.change, value: showsChapters)
     }
 
     private var progress: some View {
         let range = player.chapterRange
         let within = max(0, player.position - range.lowerBound)
         let length = max(1, range.upperBound - range.lowerBound)
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: Space.m) {
             if let chapter = player.chapter, let i = player.chapterIndex {
                 Text("Chapter \(i + 1) of \(player.book.chapters.count) · \(chapter.title)")
-                    .font(.headline).foregroundStyle(theme.accent).lineLimit(1)
+                    .font(.lineTitle).foregroundStyle(theme.accent).lineLimit(1)
                     .accessibilityIdentifier("audiobook.chapter")
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.2))
-                    Capsule().fill(.white).frame(width: max(10, geo.size.width * within / length))
-                }
-            }
-            .frame(height: 10)
+            ProgressTrack(within / length)
             HStack {
                 Text(clock(within))
                 Spacer()
                 Text("\(hoursMinutes(player.remainingAtSpeed)) left" + (player.rate == 1 ? "" : " at \(speedLabel(player.rate))"))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(Dim.secondary))
                 Spacer()
                 Text("−" + clock(length - within))
             }
             .font(.detailText.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.85))
+            .foregroundStyle(.white.opacity(Dim.secondary))
         }
     }
 
     private var transport: some View {
-        HStack(spacing: 26) {
+        HStack(spacing: NowPlayingMetrics.transportGap) {
             Pill("Previous Chapter", systemImage: "backward.end.fill", size: .small) { player.previousChapter() }
                 .focused($focus, equals: .previous)
             Pill("Back 15 Seconds", systemImage: "gobackward.15") { player.skip(by: -15) }
@@ -381,7 +294,7 @@ struct AudiobookNowPlayingView: View {
     }
 
     private var options: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: NowPlayingMetrics.optionGap) {
             Menu {
                 ForEach(AudiobookPlayer.speeds, id: \.self) { speed in
                     Button { player.rate = speed } label: {
@@ -433,21 +346,21 @@ struct AudiobookNowPlayingView: View {
 
 
     private var chapterPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Chapters").font(.headline).foregroundStyle(.white.opacity(0.7)).padding(.horizontal, 20)
+        VStack(alignment: .leading, spacing: Space.m) {
+            Text("Chapters").font(.lineTitle).foregroundStyle(.white).padding(.horizontal, NowPlayingMetrics.panelInset)
             ChapterList(book: player.book, current: player.chapterIndex) { chapter in
                 player.seek(to: chapter.start)
                 if !player.isPlaying { player.play() }
                 showsChapters = false
                 focus = .playPause
             }
-            .frame(maxHeight: 800, alignment: .top)
+            .environment(\.colorScheme, .dark)
         }
-        .padding(30)
-        .frame(width: 760, alignment: .leading)
-        .overVideoPanel(cornerRadius: 32)
+        .padding(NowPlayingMetrics.panelPadding)
+        .frame(width: NowPlayingMetrics.panelWidth, alignment: .leading)
+        .overVideoPanel(cornerRadius: Radius.large)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-        .padding(60)
+        .padding(NowPlayingMetrics.panelMargin)
         .tvFocusSection()
     }
 
@@ -455,9 +368,9 @@ struct AudiobookNowPlayingView: View {
     private var status: some View {
         VStack {
             if let error = player.error {
-                Label(error, systemImage: "exclamationmark.triangle").font(.detailText).padding(20).overVideoPanel(cornerRadius: 18)
+                Label(error, systemImage: "exclamationmark.triangle").font(.detailText).padding(Space.xl).overVideoPanel(cornerRadius: Radius.medium)
             } else if player.isBuffering {
-                ProgressView().padding(20)
+                ProgressView().padding(Space.xl)      // ui-lint: allow state — buffering over the book's Now Playing
             }
             Spacer()
             HStack {
@@ -468,7 +381,7 @@ struct AudiobookNowPlayingView: View {
             .foregroundStyle(.clear)
             .allowsHitTesting(false)
         }
-        .padding(.top, 40)
+        .padding(.top, Space.xxxl)
     }
 }
 

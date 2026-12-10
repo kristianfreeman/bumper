@@ -128,7 +128,7 @@ struct DownloadsView: View {
             }
             if !active.isEmpty {
                 PageSection("Downloading", subtitle: active.count == 1 ? "One on its way." : "\(active.count) on their way, one at a time.") {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: Space.l) {
                         ForEach(active) { DownloadRow(record: $0) }
                     }
                 }
@@ -178,8 +178,8 @@ private struct DownloadRow: View {
 
     var body: some View {
         let store = app.downloads
-        HStack(spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: Space.l) {
+            VStack(alignment: .leading, spacing: Space.s) {
                 Text(DownloadWords.title(record.item)).font(.detailText.weight(.semibold)).foregroundStyle(theme.primaryText).lineLimit(1)
                 Text(DownloadWords.status(record)).font(.labelText).foregroundStyle(theme.secondaryText).lineLimit(1)
                 ProgressStrip(record.progress ?? 0).frame(maxWidth: 420)
@@ -193,8 +193,8 @@ private struct DownloadRow: View {
             }
             Pill("Remove", systemImage: "xmark", size: .small) { store?.remove([record.id]) }
         }
-        .padding(16)
-        .background(theme.surface, in: .rect(cornerRadius: 18))
+        .padding(Space.l)
+        .background(theme.surface, in: .rect(cornerRadius: Radius.medium))
         .accessibilityIdentifier("downloads.active.\(record.id)")
     }
 }
@@ -219,7 +219,7 @@ private struct ShowTile: View {
                     .font(.fineText).foregroundStyle(.secondary)
                     .offset(y: 22)
             }
-            .padding(.bottom, 22)
+            .padding(.bottom, Space.xl)
             .accessibilityIdentifier("downloads.show.\(show.id)")
     }
 }

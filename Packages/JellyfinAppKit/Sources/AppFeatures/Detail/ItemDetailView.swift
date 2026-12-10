@@ -141,10 +141,6 @@ struct ItemDetailView: View {
 
     init(item: BaseItem) { _model = State(initialValue: DetailModel(item: item)) }
 
-    /// How tall the header is at least, its content at the bottom: on the
-    /// TV, Mac and iPad over the page's backdrop; an iPhone has the backdrop
-    /// as a band above it instead (`DetailHero`), and no room to spare.
-    private static let headerHeight: CGFloat = switch Layout.device { case .tv: 760; case .mac: 480; case .pad: 560; case .phone: 0 }
     private static var phone: Bool { Layout.device == .phone }
 
     var body: some View {
@@ -154,48 +150,30 @@ struct ItemDetailView: View {
 
     private var details: some View {
         let item = model.item
-        return ZStack(alignment: .topLeading) {
-            if Self.phone { theme.backgroundGradient.ignoresSafeArea() } else { FocusBackdrop(item) }
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: Layout.shelfSpacing) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if Self.phone { DetailHero(item: item).padding(.bottom, -72) }    // the title sits on the art's fade
-                        header(item)
-                            .frame(minHeight: Self.headerHeight, alignment: .bottomLeading)
-                            .padding(.horizontal, Layout.horizontalMargin)
-                    }
-                    .tvFocusSection()
-
-                    if item.kind == .series && !model.seasons.isEmpty {
-                        episodesRow
-                    }
-                    if !model.extras.isEmpty {
-                        PageSection("Extras") {
-                            CardRow(.wide, model.extras) { extra, width in
-                                LandscapeCard(extra, width: width, kind: .still, caption: Extras.caption(extra)) { app.play(extra) }
-                                    .accessibilityIdentifier("extra.\(extra.id)")
-                            }
-                        }
-                        .padding(.horizontal, Layout.horizontalMargin)
-                    }
-                    if let people = item.people, !people.isEmpty {
-                        CastShelf(people: Array(people.prefix(24)))
-                            .padding(.horizontal, Layout.horizontalMargin)
-                    }
-                    if !model.similar.isEmpty {
-                        PageSection("More Like This") {
-                            CardRow(.poster, model.similar) { s, width in
-                                PosterCard(s, width: width) { app.select(s, navigate: navigate) }
-                                    .contextMenu { ItemContextMenu(item: s) }
-                            }
-                        }
-                        .padding(.horizontal, Layout.horizontalMargin)
+        return Page(nil, backdrop: item) {
+            header(item)
+            if item.kind == .series && !model.seasons.isEmpty {
+                episodesRow
+            }
+            if !model.extras.isEmpty {
+                PageSection("Extras") {
+                    CardRow(.wide, model.extras) { extra, width in
+                        LandscapeCard(extra, width: width, kind: .still, caption: Extras.caption(extra)) { app.play(extra) }
+                            .accessibilityIdentifier("extra.\(extra.id)")
                     }
                 }
-                .padding(.bottom, 80)
             }
-            .tvScrollClipDisabled()
-            .ignoresSafeArea(.container, edges: Self.phone ? .top : [])      // the art runs up under the status bar
+            if let people = item.people, !people.isEmpty {
+                CastShelf(people: Array(people.prefix(24)))
+            }
+            if !model.similar.isEmpty {
+                PageSection("More Like This") {
+                    CardRow(.poster, model.similar) { s, width in
+                        PosterCard(s, width: width) { app.select(s, navigate: navigate) }
+                            .contextMenu { ItemContextMenu(item: s) }
+                    }
+                }
+            }
         }
         // Land on Play: it's what the user came here to press. With a
         // sidebarAdaptable TabView the sidebar otherwise keeps focus on a
@@ -244,7 +222,6 @@ struct ItemDetailView: View {
         .sheet(isPresented: $showTracks) {
             TrackPicker(item: item, choice: $tracks)
         }
-        .hidesNavigationBar()
     }
 
     @ViewBuilder
@@ -260,29 +237,25 @@ struct ItemDetailView: View {
 
     /// Series page: show identity up top (small), then the selected episode.
     private func seriesHeader(_ series: BaseItem, episode: BaseItem?) -> some View {
-        VStack(alignment: .leading, spacing: Self.phone ? 12 : 18) {
-            TitleArt(item: series, small: true)
-            VStack(alignment: .leading, spacing: 10) {
+        TitleMasthead(series, small: true) {
+            Group {
                 if let episode {
-                    Text([episode.episodeLabel, episode.name].compactMap { $0 }.joined(separator: " · "))
-                        .font(Self.phone ? .headline : .title3.weight(.semibold)).foregroundStyle(theme.primaryText).lineLimit(1)
-                    MetadataLine(item: episodeMetadata(episode))
-                    Text(episode.overview ?? "")
-                        .font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(3)
-                        .spoilerBlur(episode.spoils(hidingSpoilers: app.settings.hideSpoilers), revealable: true)
-                        .frame(maxWidth: 1100, minHeight: Self.phone ? 0 : 90, alignment: .topLeading)   // fixed height: focus moves don't shift the buttons
+                    TitleHeadline(Facts.join([episode.episodeLabel, episode.name]))
+                    Facts(item: episodeMetadata(episode))
+                    TitleProse(episode.overview, spoiler: episode.spoils(hidingSpoilers: app.settings.hideSpoilers), fixed: true)
                 } else {
                     // Its place kept while the episodes load: Play doesn't move when they're in.
-                    Text(" ").font(Self.phone ? .headline : .title3.weight(.semibold))
-                    MetadataLine(item: episodeMetadata(series)).hidden()
-                    Color.clear.frame(height: Self.phone ? 0 : 90)
+                    TitleHeadline(" ")
+                    Facts(item: episodeMetadata(series)).hidden()
+                    TitleProse(nil, fixed: true)
                 }
             }
             .id(episode?.id ?? "loading")
             .transition(.opacity)
+        } actions: {
             actionButtons(series)
         }
-        .animation(.easeOut(duration: 0.15), value: episode?.id)
+        .animation(Motion.change, value: episode?.id)
     }
 
     /// The episode line already names the episode; drop it from metadata.
@@ -293,24 +266,15 @@ struct ItemDetailView: View {
         return copy
     }
 
-    @ViewBuilder
     private func itemHeader(_ item: BaseItem) -> some View {
-        VStack(alignment: .leading, spacing: Self.phone ? 12 : 22) {
-            if item.kind == .episode, let series = item.seriesName {
-                Text(series).font(.title3).foregroundStyle(theme.secondaryText)
-            }
-            TitleArt(item: item, small: false)
-            MetadataLine(item: item)
-            if !model.badges.isEmpty {
-                HStack(spacing: 10) { ForEach(model.badges, id: \.self) { Badge($0) } }
-            }
-            if let tagline = item.taglines?.first {
-                Text(tagline).font(.headline).foregroundStyle(theme.primaryText)
-            }
+        TitleMasthead(item, eyebrow: item.kind == .episode ? item.seriesName : nil) {
+            Facts(item: item)
+            Badges(model.badges)
+            if let tagline = item.taglines?.first { TitleHeadline(tagline) }
             if let overview = item.overview {
-                Text(overview).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(Self.phone ? 3 : 4).frame(maxWidth: 1100, alignment: .leading)
-                    .spoilerBlur(item.spoils(hidingSpoilers: app.settings.hideSpoilers), revealable: true)
+                TitleProse(overview, spoiler: item.spoils(hidingSpoilers: app.settings.hideSpoilers))
             }
+        } actions: {
             actionButtons(item)
         }
     }
@@ -321,15 +285,14 @@ struct ItemDetailView: View {
     @ViewBuilder
     private func actionButtons(_ item: BaseItem) -> some View {
         if Self.phone {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: Space.l) {
                 if let target = model.playTarget { WidePlayButton(title: playLabel(target), target: target, focus: $playFocused) { start(target) } }
                 // Bigger than the TV's, scaled: in a row that scrolls sideways if it has to.
                 ScrollingControlRow { secondaryRow(item, size: .large) }
             }
-            .padding(.top, 6)
             .environment(\.pillCaptions, true)
         } else {
-            HStack(spacing: 22) {
+            HStack(spacing: Space.xl) {
                 // There from the start, focused, before a show's page knows
                 // which episode it plays ("Play", then "Play S1 · E1"): it
                 // used to appear once the episodes were in, focus going to
@@ -358,15 +321,14 @@ struct ItemDetailView: View {
                 fromEpisodes = false
             }
             .onChange(of: playFocused) { _, focused in if focused { fromEpisodes = false } }
-            .animation(.spring(duration: 0.3, bounce: 0.2), value: actionFocus)
-            .animation(.spring(duration: 0.3, bounce: 0.2), value: playFocused)
-            .padding(.top, 8)
+            .animation(Motion.focus, value: actionFocus)
+            .animation(Motion.focus, value: playFocused)
             .environment(\.pillCaptions, true)                   // touch and the Mac: what each button does
         }
     }
 
     private func secondaryRow(_ item: BaseItem, size: PillSize) -> some View {
-        HStack(spacing: Self.phone ? 16 : 22) {
+        HStack(spacing: Self.phone ? Space.l : Space.xl) {
             if let target = model.playTarget {
                 if target.resumePosition != nil {
                     Pill("Start Over", systemImage: "gobackward", size: size) { start(target, resume: false) }
@@ -463,7 +425,7 @@ struct ItemDetailView: View {
                 model.selectedSeason = id
                 if let first = model.episodes(in: id).first {
                     jumping = id
-                    withAnimation(.smooth(duration: 0.4)) { episodeScroll = first.id }
+                    withAnimation(Motion.change) { episodeScroll = first.id }
                 }
             }
             // Touch and the Mac: the first episode in view says which season
@@ -483,7 +445,6 @@ struct ItemDetailView: View {
             }
             .onChange(of: model.episodes.map(\.id)) { _, _ in episodeScroll = model.selectedEpisode?.id }
         }
-        .padding(.horizontal, Layout.horizontalMargin)
     }
 
     private func toggleWatched() {
@@ -536,7 +497,7 @@ struct TrackChoice: Equatable {
         func name(_ s: MediaStream) -> String { s.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? s.displayTitle ?? "Track \(s.index)" }
         let a = audio.flatMap { i in source.audioStreams.first { $0.index == i } }.map(name)
         let s = subtitle == -1 ? "No Subtitles" : subtitle.flatMap { i in source.subtitleStreams.first { $0.index == i } }.map(name)
-        return [a, s].compactMap { $0 }.joined(separator: " · ")
+        return Facts.join([a, s])
     }
 }
 
@@ -575,9 +536,9 @@ struct TrackPicker: View {
     private func row(_ title: String, detail: String? = nil, on: Bool, pick: @escaping () -> Void) -> some View {
         Button(action: pick) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(title)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                    if let detail { Text(detail).font(.labelText).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 if on { Image(systemName: "checkmark") }
@@ -586,31 +547,6 @@ struct TrackPicker: View {
     }
 }
 
-
-/// An iPhone's backdrop: a band of the art across the top (under the
-/// status bar) that fades into the page, instead of the whole screen.
-private struct DetailHero: View {
-    let item: BaseItem
-    @Environment(\.pageWidth) private var pageWidth
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        let width = pageWidth + 2 * Layout.horizontalMargin
-        let height = (width * 0.8).rounded()
-        Artwork(item: item, kind: .backdrop, width: width)
-            .frame(width: width, height: height)
-            .clipped()
-            .overlay {
-                LinearGradient(stops: [
-                    .init(color: theme.backgroundTop.opacity(0.35), location: 0),
-                    .init(color: .clear, location: 0.25),
-                    .init(color: theme.backgroundTop.opacity(0.6), location: 0.62),
-                    .init(color: theme.backgroundTop, location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .accessibilityHidden(true)
-    }
-}
 
 /// An iPhone's Play: the width of the page, and what it'll do —
 /// "Resume · 42m left", or, connected to a TV, on which TV.
@@ -624,13 +560,13 @@ private struct WidePlayButton: View {
 
     var body: some View {
         let tv = cast?.connectedTo
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             Button { play() } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: Space.m) {
                     Image(systemName: tv == nil ? "play.fill" : "play.tv.fill")
                     Text(tv.map { "\(title) on \($0)" } ?? title).lineLimit(1).minimumScaleFactor(0.8)
                 }
-                .font(.headline)
+                .font(.lineTitle)
                 .foregroundStyle(theme.colorScheme == .light ? .white : .black)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(theme.accent, in: .capsule)

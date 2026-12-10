@@ -48,7 +48,7 @@ nonisolated enum Playlists {
     /// Under an item on a playlist's page: "1. S1 · E3 · Name", "2. 1994".
     static func caption(_ item: BaseItem, at index: Int) -> String {
         let rest = item.kind == .episode
-            ? [item.episodeLabel, item.name].compactMap { $0 }.joined(separator: " · ")
+            ? Facts.join([item.episodeLabel, item.name])
             : item.productionYear.map(String.init) ?? ""
         return "\(index + 1). " + rest
     }

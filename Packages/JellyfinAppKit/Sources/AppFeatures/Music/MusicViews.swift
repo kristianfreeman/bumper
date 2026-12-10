@@ -202,8 +202,30 @@ struct MusicGridPage: View {
                         .accessibilityIdentifier("album.\(album.id)")
                 }
             }
+            if items.isEmpty, total == nil {
+                // What's coming, at its size.
+                if grid.kind == .albums || grid.kind == .downloaded { WaitingCards(.square) } else { WaitingLines(12) }
+            }
+        }
+        .letterIndex(items.map { (id: $0.id, name: $0.name ?? "") }, complete: total.map { items.count >= $0 } ?? false) { letter in
+            await load(through: letter)
         }
         .task { await loadMore() }
+    }
+
+    /// Pages on until `letter` is loaded, or the list is past it (none
+    /// under it), or there are no more.
+    private func load(through letter: String) async {
+        let order = LetterIndex.letters
+        func reached() -> Bool {
+            guard let last = items.last?.name else { return false }
+            return order.firstIndex(of: LetterIndex.letter(last)) ?? 0 >= order.firstIndex(of: letter) ?? 0
+        }
+        while !reached(), total.map({ items.count < $0 }) ?? true {
+            let before = items.count
+            await loadMore()
+            if items.count == before { return }
+        }
     }
 
     private func loadMore() async {
@@ -259,7 +281,7 @@ struct AlbumPage: View {
                     Button {
                         if let id = (shown.albumArtists ?? []).first?.id { navigate(.artist(BaseItem(id: id, name: artist, kind: .musicArtist))) }
                     } label: {
-                        Text(artist).font(.title3.weight(.semibold)).foregroundStyle(theme.accent)
+                        Text(artist).font(.sectionTitle).foregroundStyle(theme.accent)
                     }
                     .buttonStyle(.borderless)
                     .disabled(shown.albumArtists?.first?.id == nil)
@@ -292,7 +314,7 @@ struct AlbumPage: View {
                     Text(facts).font(.smallText).foregroundStyle(theme.secondaryText)
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity)
+                WaitingLines(8, single: true)
             }
         }
         .task {
@@ -334,6 +356,7 @@ struct AlbumPage: View {
 struct ArtistPage: View {
     let artist: BaseItem
     @Environment(AppModel.self) private var app
+    @Environment(\.pageWidth) private var pageWidth
     @Environment(\.navigate) private var navigate
     @State private var albums: [BaseItem]?
     @State private var top: [BaseItem] = []
@@ -346,15 +369,17 @@ struct ArtistPage: View {
         Page(nil) {
             if Platform.isTV, let player = app.music { MusicNowPlayingPill(player: player) }
         } content: {
-            Masthead(shown, round: true, facts: shown.genres.flatMap { $0.isEmpty ? nil : $0.prefix(3).joined(separator: " · ") }) {
+            Masthead(shown, round: true, facts: Facts.line(Array(shown.genres?.prefix(3) ?? []))) {
                 Pill("Play", systemImage: "play.fill", prominent: true, alwaysShowsTitle: true) { play(shuffled: false) }
                     .focused($playFocused)
                     .accessibilityIdentifier("artist.play")
                 Pill("Shuffle", systemImage: "shuffle", alwaysShowsTitle: true) { play(shuffled: true) }
             }
             if !top.isEmpty {
-                PageSection("Top songs", subtitle: "The ones you play most.") {
-                    SongList(songs: top, numbered: false, albumArtist: shown.name) { i in app.playMusic(top, start: i, from: shown.name) }
+                // Five rows of them: one column, or two side by side.
+                let shownTop = Array(top.prefix(5 * LineMetrics.columns(in: pageWidth)))
+                PageSection("Top songs") {
+                    SongList(songs: shownTop, numbered: false, albumArtist: shown.name) { i in app.playMusic(shownTop, start: i, from: shown.name) }
                 }
             }
             if let albums {
@@ -365,7 +390,8 @@ struct ArtistPage: View {
                     }
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity)
+                PageSection(nil) { WaitingLines(5) }
+                WaitingCards(.square, count: 6)
             }
         }
         .task {
@@ -423,7 +449,9 @@ struct SongList: View {
             entries.append(Entry(id: "\(i)-\(song.id)", index: i, song: song, disc: nil))
         }
         let lastID = entries.last?.id
-        return LineList(entries, single: true) { entry in
+        // An album reads down, disc by disc; any other list of songs fills
+        // the page's width (two columns when there's room).
+        return LineList(entries, single: numbered) { entry in
             if let disc = entry.disc {
                 Text("Disc \(disc)").font(.sectionSubtitle.weight(.semibold)).foregroundStyle(theme.secondaryText)
                     .padding(.top, entry.index == 0 ? 0 : PageMetrics.headingGap)
@@ -528,17 +556,17 @@ struct MiniPlayer: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.m) {
             Button { app.showsMusic = true } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     if let song = player.current {
                         Artwork(item: song, kind: .poster, width: 40)
                             .frame(width: 36, height: 36)
-                            .clipShape(.rect(cornerRadius: 6))
+                            .clipShape(.rect(cornerRadius: Radius.small))
                     }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(player.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if let artist = player.current?.artistLine { Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(player.current?.name ?? "").font(.lineSubtitle.weight(.semibold)).lineLimit(1)
+                        if let artist = player.current?.artistLine { Text(artist).font(.labelText).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                 }
@@ -547,19 +575,19 @@ struct MiniPlayer: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("music.miniPlayer")
             Button { player.togglePlayPause() } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.symbol).frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             Button { player.next() } label: {
-                Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 36)
+                Image(systemName: "forward.fill").font(.symbol).frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Next")
         }
         .foregroundStyle(theme.primaryText)
-        .padding(.horizontal, 14)
-        .padding(.vertical, Platform.isMac ? 8 : 0)
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, MiniPlayerMetrics.verticalInset)
         .modifier(MiniPlayerBackground())
     }
 }

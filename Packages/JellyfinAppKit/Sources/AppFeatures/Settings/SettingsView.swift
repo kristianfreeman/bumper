@@ -33,16 +33,16 @@ struct SubtitlePreview: View {
     var body: some View {
         ZStack(alignment: .bottom) {
                 LinearGradient(colors: [Color(red: 0.95, green: 0.78, blue: 0.55), Color(red: 0.35, green: 0.55, blue: 0.75), Color(red: 0.1, green: 0.12, blue: 0.2)], startPoint: .topTrailing, endPoint: .bottomLeading)
-                Circle().fill(.white.opacity(0.85)).frame(width: width * 0.19).offset(x: width * 0.25, y: -width * 0.31)   // a bright "sun": the hard case
+                Circle().fill(.white.opacity(Dim.secondary)).frame(width: width * 0.19).offset(x: width * 0.25, y: -width * 0.31)   // a bright "sun": the hard case
                 SubtitleText("I never said she stole\nmy money.", style: style, scale: scale, font: font)
                     .scaleEffect(width / 1920 * 1.86)      // TV-scale text in a frame a fraction of the TV's width
                     .padding(.bottom, width * 0.03)
             }
             .frame(width: width, height: width * 9 / 16)
-            .clipShape(.rect(cornerRadius: 24))
-            .animation(.easeOut(duration: 0.15), value: style)
-            .animation(.easeOut(duration: 0.15), value: scale)
-            .animation(.easeOut(duration: 0.15), value: font)
+            .clipShape(.rect(cornerRadius: Radius.large))
+            .animation(Motion.change, value: style)
+            .animation(Motion.change, value: scale)
+            .animation(Motion.change, value: font)
     }
 }
 
@@ -52,57 +52,46 @@ struct ThemesView: View {
 
     var body: some View {
         @Bindable var store = store
-        ScrollView {
-            VStack(alignment: .leading, spacing: 50) {
-                Text("Themes").font(.title2.bold())
-                if !store.isUnlocked {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Unlock Every Theme").font(.title3.bold())
-                        Text("Every theme and accent colour, for a one-time price.")
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 30) {
-                            Button {
-                                Task { await store.purchase() }
-                            } label: {
-                                Text(store.product.map { "Unlock for \($0.displayPrice)" } ?? "Unlock")
-                            }
-                            .disabled(store.product == nil || store.purchaseInFlight)
-                            Button("Restore Purchases") { Task { await store.restore() } }
+        Page("Themes", lede: "Every theme changes the whole app, on every device you sign in on.", small: true) {
+            if !store.isUnlocked {
+                PageSection("Unlock Every Theme", subtitle: "Every theme and accent colour, for a one-time price.") {
+                    ControlRow {
+                        Pill(store.product.map { "Unlock for \($0.displayPrice)" } ?? "Unlock", systemImage: "lock.open", prominent: true, alwaysShowsTitle: true) {
+                            Task { await store.purchase() }
                         }
+                        .disabled(store.product == nil || store.purchaseInFlight)
+                        Pill("Restore Purchases", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await store.restore() } }
                     }
                 }
-                // Grid by family: six per family, one row each (6 × 240 + 5 × 32 = 1600 pt).
-                ForEach(Theme.families, id: \.name) { family in
-                    VStack(alignment: .leading, spacing: 20) {
-                        Text(family.name).font(.title3.bold())
-                        TileGrid(.medium) {
-                            ForEach(family.themes) { theme in
-                                Button { store.select(theme) } label: {
-                                    ThemePreview(theme: theme, selected: theme.id == current.id, locked: theme.isPremium && !store.isUnlocked)
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                    .tvFocusSection()
-                }
-                if store.isUnlocked {
-                    Text("Accent Colour").font(.headline)
-                    HStack(spacing: 24) {
-                        Button("Theme Default") { store.customAccentIndex = nil }
-                        ForEach(Theme.accentPalette.indices, id: \.self) { i in
-                            Button { store.customAccentIndex = i } label: {
-                                Circle().fill(Theme.accentPalette[i]).frame(width: 50, height: 50)
-                                    .overlay(Circle().stroke(.white, lineWidth: store.customAccentIndex == i ? 4 : 0))
+            }
+            ForEach(Theme.families, id: \.name) { family in
+                PageSection(family.name) {
+                    TileGrid(.medium) {
+                        ForEach(family.themes) { theme in
+                            Button { store.select(theme) } label: {
+                                ThemePreview(theme: theme, selected: theme.id == current.id, locked: theme.isPremium && !store.isUnlocked)
                             }
                             .buttonStyle(.borderless)
                         }
                     }
                 }
             }
-            .padding(80)
+            if store.isUnlocked {
+                PageSection("Accent Colour") {
+                    ScrollingControlRow {
+                        Pill("Theme Default", systemImage: "paintpalette", active: store.customAccentIndex == nil, alwaysShowsTitle: true) { store.customAccentIndex = nil }
+                        ForEach(Theme.accentPalette.indices, id: \.self) { i in
+                            Button { store.customAccentIndex = i } label: {
+                                Circle().fill(Theme.accentPalette[i]).frame(width: LineMetrics.picture, height: LineMetrics.picture)
+                                    .overlay(Circle().strokeBorder(.white, lineWidth: store.customAccentIndex == i ? 4 : 0))
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Accent \(i + 1)")
+                        }
+                    }
+                }
+            }
         }
-        .hidesNavigationBar()
     }
 }
 
@@ -113,21 +102,21 @@ struct ThemePreview: View {
 
     var body: some View {
         // The same card as everywhere else (CardLockup): it lifts, its name with it.
-        CardLockup(width: 240, height: 135, shape: .rounded(18), gap: 14) {
+        CardLockup(width: 240, height: 135, shape: .rounded(Radius.medium), gap: Space.m) {
             ZStack(alignment: .bottomLeading) {
                 theme.backgroundGradient
-                HStack(spacing: 9) {
+                HStack(spacing: Space.s) {
                     ForEach(0..<4, id: \.self) { i in
                         RoundedRectangle(cornerRadius: theme.cardCornerRadius / 2)
                             .fill(i == 0 ? theme.accent : theme.surface)
                             .frame(width: 38, height: 57)
                     }
                 }
-                .padding(16)
+                .padding(Space.l)
             }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: locked ? "lock.fill" : selected ? "checkmark.circle.fill" : "")
-                    .font(.title3).padding(16).foregroundStyle(.white)
+                    .font(.symbol).padding(Space.l).foregroundStyle(.white)
             }
         } words: {
             VStack(alignment: .leading, spacing: 0) {

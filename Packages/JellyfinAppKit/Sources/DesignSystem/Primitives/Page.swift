@@ -1,3 +1,4 @@
+public import JellyfinAPI
 public import SwiftUI
 
 /// Every browsing page: a title (and a line under it), then sections, in
@@ -12,15 +13,19 @@ public struct Page<Accessory: View, Content: View>: View {
     let small: Bool
     let identifier: String?
     let keepsBar: Bool
+    let backdrop: BaseItem?
     let accessory: Accessory
     let content: Content
     @Environment(\.theme) private var theme
 
     /// `small`: a page about one thing (a genre, an album), its name a size
     /// down. `keepsBar`: the navigation bar stays (Search's field is in it).
+    /// `backdrop`: a title's page, over its art (still: it never follows
+    /// focus) — on an iPhone the `TitleMasthead` draws it as a band instead.
     public init(_ title: String?, lede: String? = nil, small: Bool = false, identifier: String? = nil, keepsBar: Bool = false,
-                @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
+                backdrop: BaseItem? = nil, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.backdrop = backdrop
         self.lede = lede
         self.small = small
         self.identifier = identifier
@@ -34,7 +39,7 @@ public struct Page<Accessory: View, Content: View>: View {
             VStack(alignment: .leading, spacing: PageMetrics.sectionGap) {
                 if title != nil || lede != nil {
                     VStack(alignment: .leading, spacing: PageMetrics.ledeGap) {
-                        HStack(alignment: .firstTextBaseline, spacing: 20) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.xl) {
                             if let title {
                                 Text(title).font(small ? .pageTitleSmall : .pageTitle).foregroundStyle(theme.primaryText)
                                     .lineLimit(2)
@@ -52,12 +57,23 @@ public struct Page<Accessory: View, Content: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Layout.horizontalMargin)
-            .padding(.top, PageMetrics.top)
+            .padding(.top, underBand ? 0 : PageMetrics.top)
             .padding(.bottom, PageMetrics.bottom)
         }
         .tvScrollClipDisabled()
-        .background(theme.backgroundGradient.ignoresSafeArea())
+        .ignoresSafeArea(.container, edges: underBand ? .top : [])      // the band runs up under the status bar
+        .background { background }
         .modifier(BarVisibility(hidden: !keepsBar))
+    }
+}
+
+extension Page {
+    /// An iPhone title page: the masthead's band is at the very top.
+    private var underBand: Bool { backdrop != nil && Layout.device == .phone }
+
+    @ViewBuilder private var background: some View {
+        if let backdrop, Layout.device != .phone { FocusBackdrop(backdrop) }
+        else { theme.backgroundGradient.ignoresSafeArea() }
     }
 }
 
@@ -70,8 +86,8 @@ private struct BarVisibility: ViewModifier {
 
 extension Page where Accessory == EmptyView {
     public init(_ title: String?, lede: String? = nil, small: Bool = false, identifier: String? = nil, keepsBar: Bool = false,
-                @ViewBuilder content: () -> Content) {
-        self.init(title, lede: lede, small: small, identifier: identifier, keepsBar: keepsBar, accessory: { EmptyView() }, content: content)
+                backdrop: BaseItem? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title, lede: lede, small: small, identifier: identifier, keepsBar: keepsBar, backdrop: backdrop, accessory: { EmptyView() }, content: content)
     }
 }
 
@@ -96,8 +112,8 @@ public struct PageSection<Accessory: View, Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: PageMetrics.headingGap) {
             if let title {
-                HStack(alignment: .center, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: Space.xl) {
+                    VStack(alignment: .leading, spacing: Space.xs) {
                         Text(title).font(.sectionTitle).foregroundStyle(theme.primaryText)
                         if let subtitle {
                             Text(subtitle).font(.sectionSubtitle).foregroundStyle(theme.secondaryText).lineLimit(2)

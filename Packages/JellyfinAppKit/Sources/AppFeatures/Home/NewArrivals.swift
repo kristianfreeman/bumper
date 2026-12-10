@@ -194,7 +194,7 @@ struct ArrivalsPage: View {
                 Text("Nothing new yet.").font(.detailText).foregroundStyle(theme.secondaryText)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: arrivals)
+        .animation(Motion.change, value: arrivals)
         .task {
             guard let client = app.session?.client else { return }
             arrivals = (try? await Arrivals.fetch(spec.kind, library: spec.libraryId, client: client, limit: 200)) ?? []

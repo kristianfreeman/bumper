@@ -2,6 +2,7 @@ public import CoreGraphics
 public import Foundation
 import CryptoKit
 import ImageIO
+import JellyfinAPI
 import Instrumentation
 import Synchronization
 
@@ -49,7 +50,14 @@ public final class ImagePipeline: Sendable {
 
     private let memory: MemoryCache
     private let disk: DiskCache
-    private let inflight = Mutex<[String: Task<CGImage, any Error>]>([:])
+    private struct Flight {
+        let id: UInt64
+        let task: Task<CGImage, any Error>
+        /// Who's waiting for it; when the last stops (its card scrolled
+        /// away), the fetch is dropped.
+        var waiters: Int
+    }
+    private let inflight = Mutex<(next: UInt64, flights: [String: Flight])>((0, [:]))
     private let session = Mutex<URLSession>(ImagePipeline.makeSession(protocolClasses: []))
 
     public init(memoryLimitBytes: Int = 192 * 1024 * 1024, diskLimitBytes: Int = 768 * 1024 * 1024) {
@@ -82,16 +90,45 @@ public final class ImagePipeline: Sendable {
 
     public func image(for request: ImageRequest, priority: ImagePriority = .visible) async throws -> CGImage {
         if let hit = memory.get(request.key) { return hit }
-        let task = inflight.withLock { tasks -> Task<CGImage, any Error> in
-            if let existing = tasks[request.key] { return existing }
+        let task = inflight.withLock { state -> Task<CGImage, any Error> in
+            if var existing = state.flights[request.key] {
+                existing.waiters += 1
+                state.flights[request.key] = existing
+                return existing.task
+            }
+            state.next &+= 1
+            let id = state.next
             let task = Task(priority: priority.taskPriority) { [self] in
-                defer { _ = inflight.withLock { $0.removeValue(forKey: request.key) } }
+                defer { finish(request.key, id: id) }
                 return try await load(request, urgent: priority != .prefetch)
             }
-            tasks[request.key] = task
+            state.flights[request.key] = Flight(id: id, task: task, waiters: 1)
             return task
         }
-        return try await task.value
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            stopWaiting(request.key)
+        }
+    }
+
+    private func finish(_ key: String, id: UInt64) {
+        inflight.withLock { state in
+            if state.flights[key]?.id == id { state.flights.removeValue(forKey: key) }
+        }
+    }
+
+    /// A card stopped waiting (it scrolled away): when nobody else is, the
+    /// fetch is dropped — out of the queue, or cancelled mid-download.
+    private func stopWaiting(_ key: String) {
+        let orphan = inflight.withLock { state -> Task<CGImage, any Error>? in
+            guard var flight = state.flights[key] else { return nil }
+            flight.waiters -= 1
+            guard flight.waiters <= 0 else { state.flights[key] = flight; return nil }
+            state.flights.removeValue(forKey: key)
+            return flight.task
+        }
+        orphan?.cancel()
     }
 
     /// Warms caches for items about to scroll into view.
@@ -147,6 +184,10 @@ public final class ImagePipeline: Sendable {
         } else if let kept = kept(request.url) {
             data = kept
         } else {
+            // Fetches take turns too: what's on screen now first, never
+            // all at once, and fewer while a page's metadata is on its way.
+            try await FetchGate.shared.enter(urgent: urgent)
+            defer { Task { await FetchGate.shared.leave() } }
             let urlSession = session.withLock { $0 }
             data = try await Perf.measure("image.fetch", .imageFetch) {
                 let (data, response) = try await urlSession.data(from: request.url)
@@ -181,6 +222,85 @@ public final class ImagePipeline: Sendable {
             ] as CFDictionary
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { throw URLError(.cannotDecodeContentData) }
             return image
+        }
+    }
+}
+
+// MARK: - Fetch gate
+
+/// Picture downloads, in turn. Scrolling a long list (every artist) asked
+/// for hundreds at once; the server resized them all in order, and the page
+/// you then opened waited behind them. Now:
+/// - a few at a time (fewer while metadata is on its way — `MetadataTraffic`);
+/// - the newest first: what's on screen now, not what scrolled past;
+/// - a card that scrolls away leaves the queue (its task is cancelled);
+/// - prefetches only when nothing on screen is waiting and no metadata is.
+actor FetchGate {
+    static let shared: FetchGate = {
+        let gate = FetchGate(limit: 4, busyLimit: 1, traffic: .shared)
+        MetadataTraffic.shared.whenQuiet { Task { await gate.pump() } }
+        return gate
+    }()
+
+    private let limit: Int
+    private let busyLimit: Int
+    private let traffic: MetadataTraffic
+    private var running = 0
+    private var next: UInt64 = 0
+    private struct Waiter { let id: UInt64; let cont: CheckedContinuation<Void, any Error> }
+    private var urgent: [Waiter] = []
+    private var later: [Waiter] = []
+
+    init(limit: Int, busyLimit: Int, traffic: MetadataTraffic) {
+        self.limit = limit
+        self.busyLimit = busyLimit
+        self.traffic = traffic
+    }
+
+    private var room: Int { traffic.isBusy ? busyLimit : limit }
+
+    var waiting: Int { urgent.count + later.count }
+
+    func enter(urgent isUrgent: Bool) async throws {
+        try Task.checkCancellation()
+        if running < room, isUrgent || (urgent.isEmpty && !traffic.isBusy) { running += 1; return }
+        next &+= 1
+        let id = next
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                if isUrgent { urgent.append(Waiter(id: id, cont: cont)) } else { later.append(Waiter(id: id, cont: cont)) }
+            }
+        } onCancel: {
+            Task { await self.drop(id) }
+        }
+    }
+
+    func leave() {
+        running -= 1
+        pump()
+    }
+
+    /// Lets waiting fetches go while there's room: the newest on-screen one
+    /// first, prefetches only when there's nothing else and no metadata.
+    func pump() {
+        while running < room {
+            if let w = urgent.popLast() {
+                running += 1
+                w.cont.resume()
+            } else if !traffic.isBusy, !later.isEmpty {
+                running += 1
+                later.removeFirst().cont.resume()
+            } else {
+                return
+            }
+        }
+    }
+
+    private func drop(_ id: UInt64) {
+        if let i = urgent.firstIndex(where: { $0.id == id }) {
+            urgent.remove(at: i).cont.resume(throwing: CancellationError())
+        } else if let i = later.firstIndex(where: { $0.id == id }) {
+            later.remove(at: i).cont.resume(throwing: CancellationError())
         }
     }
 }

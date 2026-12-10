@@ -89,7 +89,7 @@ public struct ProgressStrip: View {
     public var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(.black.opacity(0.45))
+                Capsule().fill(.black.opacity(Dim.tertiary))
                 Capsule().fill(theme.progress).frame(width: max(6, geo.size.width * value))
             }
         }
@@ -121,13 +121,13 @@ public struct PosterCard: View {
         Button(action: action) {
             CardLockup(width: width, height: width * 1.5, gap: 14) {
                 Artwork(item: item, kind: .poster, width: width)
-                    .overlay(alignment: .topTrailing) { WatchedBadge(item: item).padding(10) }
-                    .overlay(alignment: .topLeading) { DownloadedBadge(item: item).padding(10) }
+                    .overlay(alignment: .topTrailing) { WatchedBadge(item: item).padding(Space.m) }
+                    .overlay(alignment: .topLeading) { DownloadedBadge(item: item).padding(Space.m) }
                     .overlay(alignment: .bottom) {
-                        if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed) { ProgressStrip(p).padding(12) }
+                        if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed) { ProgressStrip(p).padding(Space.m) }
                     }
             } words: {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(title ?? item.name ?? "").font(.cardTitle).foregroundStyle(theme.primaryText).lineLimit(1)
                     if let detail {
                         Text(detail).font(.cardSubtitle).foregroundStyle(theme.secondaryText).lineLimit(1)
@@ -162,10 +162,10 @@ public struct SquareCard: View {
             CardLockup(width: width, height: width, gap: 10) {
                 Artwork(item: item, kind: .poster, width: width)
                     .overlay(alignment: .bottom) {
-                        if let progress { ProgressStrip(progress).padding(12) }
+                        if let progress { ProgressStrip(progress).padding(Space.m) }
                     }
             } words: {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(item.name ?? "").font(.cardTitle).foregroundStyle(theme.primaryText)
                     Text(subtitle ?? " ").font(.cardSubtitle).foregroundStyle(theme.secondaryText)
                 }
@@ -218,14 +218,14 @@ public struct LandscapeCard: View {
                 Artwork(item: item, kind: kind, width: width)
                     .overlay(alignment: .bottom) {
                         if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed) {
-                            ProgressStrip(p).padding(.horizontal, 14).padding(.bottom, 12)
+                            ProgressStrip(p).padding(.horizontal, Space.l).padding(.bottom, Space.m)
                         }
                     }
-                    .overlay(alignment: .topTrailing) { WatchedBadge(item: item).padding(10) }
-                    .overlay(alignment: .topLeading) { DownloadedBadge(item: item).padding(10) }
+                    .overlay(alignment: .topTrailing) { WatchedBadge(item: item).padding(Space.m) }
+                    .overlay(alignment: .topLeading) { DownloadedBadge(item: item).padding(Space.m) }
                     .overlay(alignment: .bottomLeading) {
                         if let badge {
-                            Text(badge).font(.caption2.weight(.semibold)).foregroundStyle(theme.colorScheme == .light ? .white : .black)
+                            Text(badge).font(.fineText.weight(.semibold)).foregroundStyle(theme.colorScheme == .light ? .white : .black)
                                 .padding(.horizontal, Platform.isTV ? 12 : 8).padding(.vertical, Platform.isTV ? 5 : 3)
                                 .background(theme.accent, in: .capsule)
                                 .padding(Platform.isTV ? 12 : 8)
@@ -234,7 +234,7 @@ public struct LandscapeCard: View {
             } words: {
                 // Always two lines (an empty one if there's no subtitle): every
                 // card is the same height, so grids never re-measure as they scroll.
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(title).font(.cardTitle).foregroundStyle(theme.primaryText).lineLimit(1)
                     Text(subtitle ?? " ").font(.cardSubtitle).foregroundStyle(theme.secondaryText).lineLimit(1)
                 }
@@ -262,7 +262,7 @@ public struct PersonCard: View {
             CardLockup(width: Layout.castWidth, height: Layout.castWidth, shape: .circle, gap: 10, alignment: .center, wordsWidth: Layout.castWidth + 20) {
                 Artwork(person.primaryImageTag.map { ArtworkSource(itemId: person.id, type: .primary, tag: $0, blurHash: person.imageBlurHashes?["Primary"]?[$0]) }, kind: .poster, width: Layout.castWidth)
             } words: {
-                VStack(spacing: 4) {
+                VStack(spacing: Space.xs) {
                     Text(person.name ?? "").font(Layout.device == .mac ? .subheadline : .caption2).foregroundStyle(theme.primaryText).lineLimit(1)
                     Text(person.role ?? "").font(.cardSubtitle).foregroundStyle(theme.secondaryText).lineLimit(1)
                 }
@@ -282,10 +282,10 @@ struct DownloadedBadge: View {
         // Reads the marks only (they change when a download finishes), not progress.
         if let store, item.kind == .series ? store.showsWithDownloads.contains(item.id) : store.downloaded.contains(item.id) {
             Image(systemName: "arrow.down")
-                .font(.caption2.bold())
+                .font(.symbolSmall.bold())
                 .foregroundStyle(theme.primaryText)
-                .padding(7)
-                .background(.black.opacity(0.55), in: .circle)
+                .padding(Space.s)
+                .background(.black.opacity(Dim.tertiary), in: .circle)
                 .accessibilityLabel("Downloaded")
         }
     }
@@ -299,15 +299,15 @@ struct WatchedBadge: View {
     var body: some View {
         if playedNow[item.id] ?? item.isPlayed {
             Image(systemName: "checkmark")
-                .font(.caption2.bold())
+                .font(.symbolSmall.bold())
                 .foregroundStyle(.black)
-                .padding(8)
+                .padding(Space.s)
                 .background(theme.accent, in: .circle)
         } else if let unplayed = item.userData?.unplayedItemCount, unplayed > 0, item.kind == .series || item.kind == .season {
             Text("\(unplayed)")
-                .font(.caption2.bold().monospacedDigit())
+                .font(.fineText.bold().monospacedDigit())
                 .foregroundStyle(.black)
-                .padding(.horizontal, 10).padding(.vertical, 4)
+                .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
                 .background(theme.accent, in: .capsule)
         }
     }
@@ -321,10 +321,10 @@ public struct Badge: View {
 
     public var body: some View {
         Text(text)
-            .font(.caption2.weight(.semibold))
+            .font(.fineText.weight(.semibold))
             .foregroundStyle(theme.primaryText)
-            .padding(.horizontal, 10).padding(.vertical, 3)
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.secondaryText.opacity(0.7), lineWidth: 1.5))
+            .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
+            .overlay(RoundedRectangle(cornerRadius: Radius.small).stroke(theme.secondaryText.opacity(Dim.secondary), lineWidth: 1.5))
     }
 }
 
@@ -339,12 +339,12 @@ public struct PlaceholderCard: View {
     public init(width: CGFloat, aspect: CGFloat = 9.0 / 16.0) { self.width = width; self.aspect = aspect }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Space.m) {
             RoundedRectangle(cornerRadius: theme.cardCornerRadius)
-                .fill(theme.primaryText.opacity(0.06))
+                .fill(theme.placeholder)
                 .frame(width: width, height: width * aspect)
-            RoundedRectangle(cornerRadius: 4).fill(theme.primaryText.opacity(0.06)).frame(width: width * 0.6, height: 14)
-            RoundedRectangle(cornerRadius: 4).fill(theme.primaryText.opacity(0.04)).frame(width: width * 0.35, height: 12)
+            Capsule().fill(theme.placeholder).frame(width: width * 0.6, height: Space.m)
+            Capsule().fill(theme.placeholder).frame(width: width * 0.35, height: Space.s)
         }
         .accessibilityHidden(true)
     }

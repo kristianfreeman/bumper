@@ -110,9 +110,9 @@ struct RootView: View {
                     }
             } else if let who = app.cloudSignIn {
                 // Signed in on another of your devices: this one follows.
-                VStack(spacing: 18) {
-                    ProgressView()
-                    Text("Signing in as \(who)…").font(.headline).foregroundStyle(theme.primaryText)
+                VStack(spacing: Space.l) {
+                    ProgressView()      // ui-lint: allow state — sign-in, not a page
+                    Text("Signing in as \(who)…").font(.lineTitle).foregroundStyle(theme.primaryText)
                     Text("From your other devices.").font(.detailText).foregroundStyle(theme.secondaryText)
                 }
                 .accessibilityIdentifier("onboarding.cloudSignIn")
@@ -123,7 +123,7 @@ struct RootView: View {
         }
         .overlay(alignment: .topTrailing) {
             if app.showsPerformanceHUD {
-                PerfHUD().padding(40).allowsHitTesting(false)
+                PerfHUD().padding(Space.xxxl).allowsHitTesting(false)
             }
         }
         .onAppear { PerfRecorder.shared.start() }
@@ -197,6 +197,9 @@ struct MainTabView: View {
     let session: UserSession
     @Environment(AppModel.self) private var app
     @Environment(\.castLink) private var cast
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     @State private var plan = SidebarPlan(views: [], maxTabs: MainTabView.libraryTabs, hasAudiobooks: { _ in false })
     /// Books libraries found to hold audiobooks (nil: not asked yet).
@@ -238,8 +241,10 @@ struct MainTabView: View {
         tabs
             .castBar(cast)
             .task { await loadLibraries() }
-            .task(id: session.account.imageTag) { if Self.phone { profileIcon = await ProfileIcon.make(session: session) } }
+            .task(id: session.account.imageTag) { profileIcon = await ProfileIcon.make(session: session, size: ProfileIcon.tabSize) }
             .onChange(of: app.settings.hiddenLibraries) { _, _ in reapply() }
+            // iPhone Duo folded or opened: the tabs for its new width.
+            .onChange(of: compact) { _, _ in reapply() }
             .task { await tabSwitchTest() }
         #endif
     }
@@ -276,8 +281,23 @@ struct MainTabView: View {
     /// shares the navigation bar's row), Downloads and Settings are in the
     /// profile menu instead.
     private static var phone: Bool { Layout.device == .phone }
+
+    /// A compact width — an iPhone, iPhone Duo folded, an iPad in a narrow
+    /// split — takes the iPhone's five-tab bar along the bottom; a regular
+    /// one (an iPad, iPhone Duo open) the bar on top that opens into a
+    /// sidebar, with every library it fits and More. By the space, not the
+    /// device: the HIG's size classes, so an open Duo isn't a phone's five
+    /// tabs stretched across a tablet's bar.
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
     private static var placesInMenu: Bool { Layout.device == .phone || Layout.device == .pad }
-    static var libraryTabs: Int { phone ? 3 : SidebarPlan.maxLibraryTabs }
+    static var libraryTabs: Int { libraryTabs(compact: phone) }
+    static func libraryTabs(compact: Bool) -> Int { compact ? 3 : SidebarPlan.maxLibraryTabs }      // ui-lint: allow device — a count of tabs, not a size
 
     /// The places, in order (libraries most used first).
     private struct Place: Identifiable { let id: String; let title: String; let icon: String }
@@ -398,8 +418,8 @@ struct MainTabView: View {
                     Tab("Audiobooks", systemImage: "headphones", value: "audiobooks") { tab("audiobooks") { page(for: "audiobooks") } }
                 } else if case .more = entry {
                     #if os(iOS)
-                    if Self.phone {
-                        // An iPhone: your picture, opening your page (Downloads,
+                    if plan.folded {
+                        // A compact width: your picture, opening your page (Downloads,
                         // Settings, and the libraries without a tab).
                         Tab(value: "more") { tab("more") { page(for: "more") } } label: {
                             Label {
@@ -502,8 +522,8 @@ struct MainTabView: View {
         // Most used first (Movies and TV Shows until there's history).
         let views = app.libraryUsage.ordered(views)
         app.libraries = views
-        var next = SidebarPlan(views: views, maxTabs: Self.libraryTabs, hidden: app.settings.hiddenLibraries, hasAudiobooks: hasAudiobooks)
-        if Self.phone { next = next.foldedForPhone() }
+        var next = SidebarPlan(views: views, maxTabs: Self.libraryTabs(compact: compact), hidden: app.settings.hiddenLibraries, hasAudiobooks: hasAudiobooks)
+        if compact { next = next.foldedForPhone() }
         if next != plan { plan = next }
         app.libraryPlan = next
         app.collectionLibraries = next.collections
@@ -554,11 +574,14 @@ extension View {
 /// round, as an image the tab bar draws as it is (not as a template).
 @MainActor
 enum ProfileIcon {
+    /// In a sidebar's header.
     static let size: CGFloat = 40
+    /// In a phone's tab bar, the size of the tabs' symbols beside it.
+    static let tabSize: CGFloat = 26
 
-    static func make(session: UserSession) async -> UIImage? {
+    static func make(session: UserSession, size: CGFloat = size) async -> UIImage? {
         let account = session.account
-        let scale: CGFloat = 2
+        let scale: CGFloat = 3
         var picture: CGImage?
         if let tag = account.imageTag {
             let px = Int(size * scale)
@@ -602,7 +625,7 @@ struct PlacePage: View, Equatable {
                 else if case .audiobooks(let libraries) = entry, id == "audiobooks" { AudiobookLibraryView(libraries: libraries) }
                 else if case .more(let libraries) = entry, id == "more" {
                     #if os(iOS)
-                    if Layout.device == .phone { YouPage(libraries: libraries) } else { MoreLibrariesView(libraries: libraries) }
+                    if plan.folded { YouPage(libraries: libraries) } else { MoreLibrariesView(libraries: libraries) }
                     #else
                     MoreLibrariesView(libraries: libraries)
                     #endif
@@ -735,18 +758,18 @@ private struct SidebarHeader: ViewModifier {
     func body(content: Content) -> some View {
         if #available(tvOS 27.0, *) {
             content.tabViewSidebarHeader {
-                HStack(spacing: 14) {
+                HStack(spacing: Space.l) {
                     if let avatar {
                         Image(uiImage: avatar).renderingMode(.original).resizable().frame(width: 44, height: 44).clipShape(.circle)
                     } else {
-                        Image(systemName: "person.crop.circle").font(.title3)
+                        Image(systemName: "person.crop.circle").font(.symbol)
                     }
-                    Text(name).font(.headline)
+                    Text(name).font(.lineTitle)
                 }
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(.horizontal, Space.xl)
+                .padding(.vertical, Space.m)
                 .focusable(false)
                 .accessibilityIdentifier("sidebar.title")
             }

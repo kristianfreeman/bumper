@@ -88,7 +88,7 @@ public struct FocusBackdrop: View {
                 t.disablesAnimations = true
                 withTransaction(t) { layers.removeFirst(layers.count - 1) }
             }
-            withAnimation(.easeInOut(duration: 0.35)) { layers.append(shown) }
+            withAnimation(Motion.change) { layers.append(shown) }
             // Once it's opaque, drop what it covers. Cancelled (focus moved
             // on): the newer image's task drops everything under it instead.
             guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }

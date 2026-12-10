@@ -20,60 +20,117 @@ struct MusicNowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let wide = geo.size.width > geo.size.height * 1.05
+            let spine = PlayerSplit.spine(in: geo)
             ZStack {
                 backdrop
-                if wide {
-                    HStack(alignment: .center, spacing: Platform.isTV ? 90 : 48) {
-                        cover(size: min(geo.size.height * 0.62, geo.size.width * 0.38))
-                        VStack(alignment: .leading, spacing: Platform.isTV ? 40 : 24) {
-                            titles(alignment: .leading)
-                            progress
-                            transport
-                            options
-                        }
-                        .frame(maxWidth: Platform.isTV ? 900 : 560, alignment: .leading)
-                    }
-                    .padding(.horizontal, Platform.isTV ? 100 : 48)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if showsQueue {
-                        UpNextPanel(player: player) { showsQueue = false; focus = .queue }
-                            .frame(width: Platform.isTV ? 760 : 380)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                            .padding(Platform.isTV ? 60 : 20)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
+                if spine != nil || Self.sideBySide(geo.size) {
+                    beside(geo.size, spine: spine)
                 } else {
-                    VStack(spacing: 22) {
-                        closeBar
-                        if showsQueue {
-                            UpNextPanel(player: player, inline: true) { showsQueue = false }
-                                .frame(maxHeight: .infinity)
-                        } else {
-                            Spacer(minLength: 0)
-                            cover(size: min(geo.size.width - 48, geo.size.height * 0.45))
-                            Spacer(minLength: 0)
-                        }
-                        titles(alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
-                        progress
-                        transport
-                        options
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 12)
+                    stacked(geo.size)
                 }
                 status
             }
         }
+        .overlay(alignment: .top) {
+            if Platform.isTouch { grabber }
+        }
+        .overlay(alignment: .topLeading) {
+            if Platform.isMac { closeButton.padding(Space.xl) }
+        }
+        .modifier(PullToClose(enabled: Platform.isTouch && !showsQueue) { app.showsMusic = false })
+        .presentationBackground(.clear)
         .defaultFocus($focus, .playPause)
         .tvPlayPauseCommand { player.togglePlayPause() }
         .tvExitCommand {
             if showsQueue { showsQueue = false; focus = .queue } else { app.showsMusic = false }
         }
-        .overlay(alignment: .topLeading) {
-            if Platform.isMac { closeButton.padding(20) }
+        .animation(Motion.change, value: showsQueue)
+    }
+
+    /// Side by side: wider than tall (the TV, a Mac window, an iPad on its
+    /// side), or near square and roomy (iPhone Duo open).
+    static func sideBySide(_ size: CGSize) -> Bool {
+        size.width > size.height * 1.05 || (size.width >= 600 && size.width >= size.height * 0.8)
+    }
+
+    /// The cover on one side, the song and its controls on the other — each
+    /// on its own page either side of a fold.
+    private func beside(_ size: CGSize, spine: CGRect?) -> some View {
+        ZStack {
+            if let spine {
+                HStack(spacing: spine.width) {
+                    cover(size: min(spine.minX - NowPlayingMetrics.margin * 2, size.height * 0.62))
+                        .frame(width: spine.minX)
+                    controls
+                        .padding(.horizontal, NowPlayingMetrics.margin)
+                        .frame(width: size.width - spine.maxX)
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                HStack(alignment: .center, spacing: NowPlayingMetrics.coverGap) {
+                    cover(size: min(size.height * 0.62, size.width * 0.38))
+                    controls.frame(maxWidth: NowPlayingMetrics.column, alignment: .leading)
+                }
+                .padding(.horizontal, NowPlayingMetrics.margin)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if showsQueue {
+                UpNextPanel(player: player) { showsQueue = false; focus = .queue }
+                    .frame(width: min(NowPlayingMetrics.panelWidth, spine.map { size.width - $0.maxX } ?? .infinity))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    .padding(NowPlayingMetrics.panelMargin)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
-        .animation(.spring(duration: 0.3), value: showsQueue)
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: NowPlayingMetrics.blockGap) {
+            titles(alignment: .leading)
+            progress
+            transport
+            options
+        }
+    }
+
+    /// A phone: the cover over the song and its controls (Up Next in the
+    /// cover's place).
+    private func stacked(_ size: CGSize) -> some View {
+        VStack(spacing: Space.xl) {
+            if showsQueue {
+                UpNextPanel(player: player, inline: true) { showsQueue = false }
+                    .frame(maxHeight: .infinity)
+            } else {
+                // The cover takes what the song and its controls leave, so
+                // they're always on screen, however short the screen.
+                GeometryReader { room in
+                    cover(size: max(0, min(room.size.width, room.size.height)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .layoutPriority(-1)
+            }
+            titles(alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+            progress
+            transport
+            options
+        }
+        .padding(.top, NowPlayingMetrics.grabberRoom)
+        .padding(.horizontal, Space.xl)
+        .padding(.bottom, Space.m)
+    }
+
+    /// A touch screen's handle: pull it (or the whole screen) down, or tap it,
+    /// to put Now Playing away.
+    private var grabber: some View {
+        Button { app.showsMusic = false } label: {
+            Capsule().fill(.white.opacity(Dim.tertiary))
+                .frame(width: NowPlayingMetrics.grabber.width, height: NowPlayingMetrics.grabber.height)
+                .frame(maxWidth: .infinity, minHeight: NowPlayingMetrics.grabberRoom)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+        .accessibilityIdentifier("music.close")
     }
 
     private var backdrop: some View {
@@ -85,60 +142,32 @@ struct MusicNowPlayingView: View {
                     .scaleEffect(1.8)
                     .blur(radius: 60)
                     .saturation(1.4)
-                    .opacity(0.85)
+                    .opacity(Dim.secondary)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.8), value: song.albumId)
+                    .animation(Motion.crossfade, value: song.albumId)
             }
             // Enough shade for white words; the cover's colour still shows.
-            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            LinearGradient(colors: [.black.opacity(Dim.wash), .black.opacity(Dim.tertiary)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
         }
     }
 
     private func cover(size: CGFloat) -> some View {
-        Group {
-            if let song = player.current {
-                Artwork(item: song, kind: .poster, width: size)
-            } else {
-                Color.white.opacity(0.08)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: Platform.isTV ? 24 : 14))
-        .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
-        .scaleEffect(player.isPlaying ? 1 : 0.9)
-        .animation(.spring(duration: 0.45), value: player.isPlaying)
-        .frame(maxWidth: .infinity)
+        NowPlayingCover(player.current, size: size, playing: player.isPlaying)
+            .frame(maxWidth: .infinity)
     }
 
     private func titles(alignment: HorizontalAlignment) -> some View {
-        // The song, then who it's by, then the album: each on its own line,
-        // so a long album name never cuts the artist off.
-        VStack(alignment: alignment, spacing: Platform.isTV ? 8 : 4) {
-            Text(player.current?.name ?? "").font(Platform.isTV ? .title3.bold() : .title3.bold()).foregroundStyle(.white)
-                .lineLimit(2).minimumScaleFactor(0.8)
-                .accessibilityIdentifier("music.title")
-            if let by = player.current?.artistLine {
-                Text(by).font(Platform.isTV ? .headline : .body).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-            }
-            if let album = player.current?.album {
-                Text(album).font(Platform.isTV ? .callout : .subheadline).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-            }
-        }
+        NowPlayingTitles(player.current?.name ?? "", byline: player.current?.artistLine, source: player.current?.album,
+                         alignment: alignment, identifier: "music.title")
     }
 
     private var progress: some View {
         let length = max(1, player.duration)
         let at = scrubbing ?? player.position
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: Space.s) {
             if Platform.isTV {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.2))
-                        Capsule().fill(.white).frame(width: max(8, geo.size.width * min(1, at / length)))
-                    }
-                }
-                .frame(height: 8)
+                ProgressTrack(at / length)
             } else {
                 #if !os(tvOS)
                 Slider(value: Binding(get: { at }, set: { scrubbing = $0 }), in: 0...length) { editing in
@@ -154,19 +183,19 @@ struct MusicNowPlayingView: View {
                 Text("−" + clock((length - at).rounded(.up)))
             }
             .font(.smallText.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.7))
+            .foregroundStyle(.white.opacity(Dim.secondary))
         }
     }
 
     private var transport: some View {
-        HStack(spacing: Platform.isTV ? 30 : 28) {
-            TransportDisc("Previous", systemImage: "backward.fill") { player.previous() }
+        HStack(spacing: NowPlayingMetrics.transportGap) {
+            TransportButton("Previous", systemImage: "backward.fill") { player.previous() }
                 .focused($focus, equals: .previous)
                 .accessibilityIdentifier("music.previous")
-            TransportDisc(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill") { player.togglePlayPause() }
+            TransportButton(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill") { player.togglePlayPause() }
                 .focused($focus, equals: .playPause)
                 .accessibilityIdentifier("music.playPause")
-            TransportDisc("Next", systemImage: "forward.fill") { player.next() }
+            TransportButton("Next", systemImage: "forward.fill") { player.next() }
                 .focused($focus, equals: .next)
                 .accessibilityIdentifier("music.next")
         }
@@ -175,7 +204,7 @@ struct MusicNowPlayingView: View {
     }
 
     private var options: some View {
-        HStack(spacing: Platform.isTV ? 22 : 18) {
+        HStack(spacing: NowPlayingMetrics.optionGap) {
             Pill("Shuffle", systemImage: "shuffle", size: .small, active: player.isShuffled) { player.isShuffled.toggle() }
                 .focused($focus, equals: .shuffle)
                 .accessibilityIdentifier("music.shuffle")
@@ -220,36 +249,22 @@ struct MusicNowPlayingView: View {
         }
     }
 
-    /// A phone's way out: the bar at the top (or swipe it down).
-    private var closeBar: some View {
-        HStack {
-            closeButton
-            Spacer()
-            if let source = player.source {
-                Text("Playing from \(source)").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-            }
-            Spacer()
-            Color.clear.frame(width: 44, height: 44)
-        }
-        .opacity(Platform.isTV || Platform.isMac ? 0 : 1)
-    }
-
     private var closeButton: some View {
         Button { app.showsMusic = false } label: {
-            Image(systemName: "chevron.down").font(.title3.weight(.semibold)).foregroundStyle(.white).frame(width: 44, height: 44)
+            Image(systemName: "chevron.down").font(.symbol.weight(.semibold)).foregroundStyle(.white).frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Close")
-        .accessibilityIdentifier("music.close")
+        .accessibilityIdentifier("music.closeButton")
     }
 
     /// Buffering, errors, and invisible values UI tests read.
     private var status: some View {
         VStack {
             if let error = player.error {
-                Label(error, systemImage: "exclamationmark.triangle").font(.detailText).padding(16).overVideoPanel(cornerRadius: 16)
+                Label(error, systemImage: "exclamationmark.triangle").font(.detailText).padding(Space.l).overVideoPanel(cornerRadius: Radius.medium)
             } else if player.isBuffering, player.isPlaying {
-                ProgressView().padding(16)
+                ProgressView().padding(Space.l)      // ui-lint: allow state — buffering over Now Playing
             }
             Spacer()
             HStack {
@@ -260,7 +275,38 @@ struct MusicNowPlayingView: View {
             .foregroundStyle(.clear)
             .allowsHitTesting(false)
         }
-        .padding(.top, 40)
+        .padding(.top, Space.xxxl)
+    }
+}
+
+/// Pull it down to put it away (a touch screen; the buttons, the bar and
+/// Up Next's list keep their own drags). It follows the finger.
+private struct PullToClose: ViewModifier {
+    let enabled: Bool
+    let close: () -> Void
+    @State private var pulled: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content
+        #else
+        content
+            .offset(y: pulled)
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { drag in
+                        guard drag.translation.height > abs(drag.translation.width) || pulled > 0 else { return }
+                        pulled = max(0, drag.translation.height)
+                    }
+                    .onEnded { drag in
+                        if pulled > 0, drag.translation.height > 140 || drag.predictedEndTranslation.height > 400 {
+                            close()
+                        } else {
+                            withAnimation(Motion.change) { pulled = 0 }
+                        }
+                    },
+                including: enabled ? .all : .subviews)
+        #endif
     }
 }
 
@@ -274,19 +320,19 @@ struct UpNextPanel: View {
 
     var body: some View {
         let upNext = Array(player.queue.upNext)
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.m) {
             HStack {
-                Text("Up Next").font(.headline).foregroundStyle(.white)
-                if player.repeatMode == .all { Text("then from the top").font(.smallText).foregroundStyle(.white.opacity(0.6)) }
+                Text("Up Next").font(.lineTitle).foregroundStyle(.white)
+                if player.repeatMode == .all { Text("then from the top").font(.smallText).foregroundStyle(.white.opacity(Dim.secondary)) }
                 Spacer()
                 if !Platform.isTV {
                     Button("Done", action: close).buttonStyle(.borderless).foregroundStyle(.white)
                 }
             }
-            .padding(.horizontal, Platform.isTV ? 20 : 4)
+            .padding(.horizontal, NowPlayingMetrics.panelInset)
             if upNext.isEmpty {
                 Text(player.repeatMode == .one ? "This song, again." : "Nothing after this song.")
-                    .font(.detailText).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, Platform.isTV ? 20 : 4)
+                    .font(.detailText).foregroundStyle(.white.opacity(Dim.secondary)).padding(.horizontal, NowPlayingMetrics.panelInset)
                 Spacer(minLength: 0)
             } else {
                 ScrollView {
@@ -298,13 +344,13 @@ struct UpNextPanel: View {
                                 Button("Remove from Up Next", systemImage: "minus.circle", role: .destructive) { player.remove(entry: entry.id) }
                             }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, Space.s)
                 }
                 .tvScrollClipDisabled()
                 .environment(\.colorScheme, .dark)
             }
         }
-        .padding(inline ? 0 : (Platform.isTV ? 30 : 16))
+        .padding(inline ? 0 : NowPlayingMetrics.panelPadding)
         .modifier(PanelBackground(inline: inline))
         .tvFocusSection()
         .task { focused = upNext.first?.id }
@@ -314,45 +360,7 @@ struct UpNextPanel: View {
 private struct PanelBackground: ViewModifier {
     let inline: Bool
     func body(content: Content) -> some View {
-        if inline { content } else { content.overVideoPanel(cornerRadius: Platform.isTV ? 32 : 18) }
+        if inline { content } else { content.overVideoPanel(cornerRadius: Radius.large) }
     }
 }
 
-/// Previous, Play/Pause and Next: three round buttons of one size, a symbol
-/// each (the name is for VoiceOver). On the TV a focused one turns white.
-struct TransportDisc: View {
-    let title: String
-    let systemImage: String
-    let action: () -> Void
-
-    init(_ title: String, systemImage: String, action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = systemImage
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage).contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(DiscStyle())
-        .accessibilityLabel(title)
-    }
-
-    private struct DiscStyle: ButtonStyle {
-        @Environment(\.isFocused) private var focused
-        static let size: CGFloat = Platform.isTV ? 96 : 64
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .font(.system(size: Self.size * 0.36, weight: .semibold))
-                .foregroundStyle(focused ? Color.black : Color.white)
-                .frame(width: Self.size, height: Self.size)
-                .background(Circle().fill(focused ? Color.white : Color.white.opacity(Platform.isTV ? 0.14 : 0.12)))
-                .contentShape(Circle())
-                .scaleEffect(configuration.isPressed ? 0.92 : focused ? 1.1 : 1)
-                .animation(.smooth(duration: 0.2), value: focused)
-                .animation(.smooth(duration: 0.12), value: configuration.isPressed)
-        }
-    }
-}

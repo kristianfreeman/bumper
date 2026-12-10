@@ -123,7 +123,7 @@ public struct PillFace<Icon: View>: View {
         // Touch and the Mac have no focus to open a pill and say what it
         // is: where asked (a detail page's actions), its name sits beneath.
         if captions && !alwaysShowsTitle && !Platform.isTV {
-            VStack(spacing: 6) {
+            VStack(spacing: Space.s) {
                 face
                 Text(caption ?? title)
                     .font(.fineText.weight(.medium))
@@ -146,7 +146,7 @@ public struct PillFace<Icon: View>: View {
             if open {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).font(size == .large ? .title3.weight(.semibold) : .detailText.weight(.semibold))
-                    if let detail { Text(detail).font(.fineText).opacity(0.7) }
+                    if let detail { Text(detail).font(.fineText).opacity(Dim.secondary) }
                 }
                 .lineLimit(1)
                 .fixedSize()
@@ -162,13 +162,13 @@ public struct PillFace<Icon: View>: View {
             if active && !focused { Capsule().strokeBorder(theme.accent, lineWidth: 3) }
         }
         .scaleEffect(focused ? 1.08 : 1)
-        .shadowWhen(focused, color: .black.opacity(0.35), radius: 18, y: 8)
-        .opacity(enabled ? 1 : 0.4)
-        .animation(.spring(duration: 0.3, bounce: 0.2), value: focused)
-        .animation(.easeOut(duration: 0.2), value: active)
+        .shadowWhen(focused, color: .black.opacity(Dim.trace), radius: 18, y: 8)
+        .opacity(enabled ? 1 : Dim.tertiary)
+        .animation(Motion.focus, value: focused)
+        .animation(Motion.change, value: active)
         .onChange(of: self.open, initial: true) { was, now in
             if shown == nil || was == now { shown = now; return }
-            withAnimation(.spring(duration: 0.34, bounce: 0.16)) { shown = now }
+            withAnimation(Motion.change) { shown = now }
         }
     }
 
@@ -181,7 +181,7 @@ public struct PillFace<Icon: View>: View {
     private var background: Color {
         if focused { return .white }
         if prominent { return theme.accent }
-        return active ? theme.accent.opacity(0.22) : theme.primaryText.opacity(0.12)
+        return active ? theme.accent.opacity(Dim.trace) : theme.primaryText.opacity(Dim.wash)
     }
 }
 
@@ -201,6 +201,6 @@ extension View {
 public struct PillButtonStyle: ButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.85 : 1)
+        configuration.label.opacity(configuration.isPressed ? Dim.secondary : 1)
     }
 }

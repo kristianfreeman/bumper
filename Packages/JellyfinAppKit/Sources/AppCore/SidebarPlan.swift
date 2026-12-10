@@ -13,6 +13,9 @@ public import JellyfinAPI
 /// - kinds the app can't play yet (live TV, photos) aren't shown;
 /// - and any library the person hid stays out.
 public struct SidebarPlan: Sendable, Equatable {
+    /// A compact width's (an iPhone, iPhone Duo folded): a five-tab bar, the
+    /// last your page (`foldedForPhone`).
+    public private(set) var folded = false
     public enum Entry: Sendable, Equatable {
         case library(BaseItem)
         /// All books libraries with audiobooks, as one tab.
@@ -121,6 +124,7 @@ public struct SidebarPlan: Sendable, Equatable {
     /// the rest (the tab with your picture, where they're listed).
     public func foldedForPhone(keep: Int = 2) -> SidebarPlan {
         var out = self
+        out.folded = true
         let flat = entries.flatMap { entry -> [Entry] in
             if case .more(let vs) = entry { return vs.map(Entry.library) }
             return [entry]

@@ -6,8 +6,9 @@ import PlaybackCore
 import SwiftUI
 
 /// Settings on one page: who's signed in, then a few short sections of
-/// tiles. A switch flips where it is; a choice opens a row of options under
-/// its section (no pages to dig through). Only the full theme gallery and
+/// lines — the name and what it does, its value at the end, as the TV's own
+/// Settings. A switch flips where it is; a choice opens a row of options
+/// under its section (no pages to dig through). Only the full theme gallery and
 /// the device report are pages of their own.
 struct SettingsView: View {
     /// A section to start at (deep links: `-route settings:subtitles`).
@@ -33,28 +34,22 @@ struct SettingsView: View {
         #endif
     }
 
-    /// The TV: tiles, a choice opening a row of options under its section.
+    /// The TV: lines, a choice opening a row of options under its section.
     private var tvBody: some View {
         @Bindable var settings = app.settings
         return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 64) {
-                    header
-                    AccountCard(confirmSignOut: $confirmSignOut)
-                        .id("account")
-                    section("watching", "Watching", "Episodes, intros and theme songs.", watchingTiles(settings))
-                    libraries(settings)
-                    subtitles(settings)
-                    section("picture", "Picture and Sound", "How videos play.", pictureTiles(settings))
-                    look
-                    if let store = app.downloads { storage(store, settings) }
-                    section("audiobooks", "Audiobooks", "How books play.", audiobookTiles(settings))
-                    section("about", "About", "\(Brand.displayName) \(Brand.version) (\(Brand.build))", aboutTiles(settings))
-                }
-                .padding(.horizontal, Layout.horizontalMargin)
-                .padding(.vertical, 60)
+            Page("Settings") {
+                AccountCard(confirmSignOut: $confirmSignOut)
+                    .id("account")
+                section("watching", "Watching", "Episodes, intros and theme songs.", watchingTiles(settings))
+                libraries(settings)
+                subtitles(settings)
+                section("picture", "Picture and Sound", "How videos play.", pictureTiles(settings))
+                look
+                if let store = app.downloads { storage(store, settings) }
+                section("audiobooks", "Audiobooks", "How books play.", audiobookTiles(settings))
+                section("about", "About", "\(Brand.displayName) \(Brand.version) (\(Brand.build))", aboutTiles(settings))
             }
-            .tvScrollClipDisabled()
             .onAppear {
                 guard let start else { return }
                 // Focus decides where a tvOS page sits: put it in the section
@@ -69,17 +64,11 @@ struct SettingsView: View {
                 }
             }
         }
-        .background(theme.backgroundGradient.ignoresSafeArea())
-        .hidesNavigationBar()
         .tvExitCommand(perform: editing == nil ? nil : { close() })
         .confirmationDialog("Sign out of \(app.session?.server.name ?? "this server")?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { app.signOut() }
             Button("Cancel", role: .cancel) {}
         }
-    }
-
-    private var header: some View {
-        Text("Settings").font(.pageTitle).foregroundStyle(theme.primaryText)
     }
 
     // MARK: Libraries
@@ -127,7 +116,7 @@ struct SettingsView: View {
         case .homeRow: "on Home"
         default: nil
         }
-        let line = [count, place].compactMap { $0 }.joined(separator: " · ")
+        let line = Facts.join([count, place])
         return line.isEmpty ? " " : line.prefix(1).uppercased() + line.dropFirst()
     }
 
@@ -158,46 +147,34 @@ struct SettingsView: View {
         }
     }
 
-    /// The TV: a tile per library (a switch), then a quiet line for each
-    /// the app can't play.
+    /// The TV: a line per library (a switch).
     @ViewBuilder
     private func libraries(_ settings: AppSettings) -> some View {
         let tiles = libraryTiles(settings)
         if !tiles.isEmpty {
-            VStack(alignment: .leading, spacing: 24) {
-                SectionTitle(title: "Libraries", lede: librariesLede(settings))
-                TileGrid(tiles: tiles, columns: columns) { tileView($0) }
-            }
-            .tvFocusSection()
-            .id("libraries")
+            section("libraries", "Libraries", librariesLede(settings), tiles)
         }
     }
 
     // MARK: Sections
 
-    private var columns: Int { Layout.device == .phone ? 1 : Layout.device == .pad && width < 900 ? 2 : 3 }
-    private var tileWidth: CGFloat { ((width - CGFloat(columns - 1) * 30) / CGFloat(columns)).rounded(.down) }
-
-    private func section(_ id: String, _ title: String, _ lede: String, _ tiles: [SettingTile]) -> some View {
-        VStack(alignment: .leading, spacing: 24) {
-            SectionTitle(title: title, lede: lede)
-            TileGrid(tiles: tiles, columns: columns) { tileView($0) }
-            choices(for: tiles)
+    private func section(_ id: String, _ title: String, _ lede: String, _ tiles: [SettingTile], single: Bool = false) -> some View {
+        PageSection(title, subtitle: lede) {
+            VStack(alignment: .leading, spacing: PageMetrics.headingGap) {
+                LineList(tiles, single: single) { line($0) }
+                choices(for: tiles)
+            }
         }
-        .tvFocusSection()                 // Down from any column lands in the next section
         .id(id)
     }
 
-    @ViewBuilder
-    private func tileView(_ tile: SettingTile, width: CGFloat? = nil) -> some View {
-        Button { activate(tile) } label: {
-            SettingTileFace(tile: tile, open: editing == tile.id)
-                .frame(width: width ?? tileWidth)
-        }
-        .buttonStyle(PillButtonStyle())
-        .focused($focus, equals: .tile(tile.id))
-        .accessibilityIdentifier("setting.\(tile.id)")
-        .accessibilityValue(tile.valueText)
+    /// One setting: its symbol, name and what it does, its value at the end.
+    private func line(_ tile: SettingTile) -> some View {
+        Line(tile.title, subtitle: tile.detail, leading: .symbol(tile.symbol), opens: tile.opens,
+             detail: tile.valueText.isEmpty ? nil : tile.valueText) { activate(tile) }
+            .focused($focus, equals: .tile(tile.id))
+            .accessibilityIdentifier("setting.\(tile.id)")
+            .accessibilityValue(tile.valueText)
     }
 
     /// The open choice's options, under its section.
@@ -246,7 +223,7 @@ struct SettingsView: View {
         if !Platform.isMac {
             tiles.append(Platform.isTV
                 ? .toggle("remote", "iPhone Remote", "iphone", "Lets your iPhone or iPad control this TV.", $settings.allowRemote)
-                : .toggle("remote", "Apple TV Remote", "appletv", "Play to and control your Apple TV.", $settings.allowRemote))
+                : .toggle("remote", "Apple TV Remote", "appletvremote.gen4", "Play to and control your Apple TV.", $settings.allowRemote))
         }
         return tiles
     }
@@ -334,24 +311,23 @@ struct SettingsView: View {
         let style = previewing?.setting == "subStyle" ? SubtitleStyle(rawValue: previewing!.option) ?? settings.subtitleStyle : settings.subtitleStyle
         let font = previewing?.setting == "subFont" ? SubtitleFont(rawValue: previewing!.option) ?? settings.subtitleFont : settings.subtitleFont
         let scale = previewing?.setting == "subSize" ? Double(previewing!.option) ?? settings.subtitleScale : settings.subtitleScale
-        let half = ((width - 30) / 2).rounded(.down)
-        return VStack(alignment: .leading, spacing: 24) {
-            SectionTitle(title: "Subtitles", lede: "\(style.title) · \(font.title) · \(SubtitleSize.title(for: scale)).")
-            HStack(alignment: .top, spacing: 30) {
-                SubtitlePreview(style: style, scale: scale, font: font, width: half)
-                TileGrid(tiles: tiles, columns: 2) { tileView($0, width: ((half - 30) / 2).rounded(.down)) }
+        let half = ((width - Space.xxl) / 2).rounded(.down)
+        return PageSection("Subtitles", subtitle: "\(style.title) · \(font.title) · \(SubtitleSize.title(for: scale)).") {
+            VStack(alignment: .leading, spacing: PageMetrics.headingGap) {
+                HStack(alignment: .top, spacing: Space.xxl) {
+                    SubtitlePreview(style: style, scale: scale, font: font, width: half)
+                    LineList(tiles, single: true) { line($0) }
+                }
+                choices(for: tiles)
             }
-            choices(for: tiles)
         }
-        .tvFocusSection()                 // the preview isn't focusable: the whole width leads to the tiles
         .id("subtitles")
     }
 
     // MARK: Look: themes right here
 
     private var look: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            SectionTitle(title: "Look", lede: "\(themes.theme.name) — \(themes.theme.tagline)")
+        PageSection("Look", subtitle: "\(themes.theme.name) — \(themes.theme.tagline)") {
             ScrollingControlRow {
                     ForEach(Theme.signature) { t in
                         Button { themes.select(t) } label: {
@@ -361,10 +337,10 @@ struct SettingsView: View {
                         .accessibilityIdentifier("setting.theme.\(t.id)")
                     }
                     Button { navigate(.settings("themes")) } label: {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Image(systemName: "square.grid.3x3.fill").font(.largeTitle)
+                        VStack(alignment: .leading, spacing: Space.l) {
+                            Image(systemName: "square.grid.3x3.fill").font(.symbolLarge)
                                 .frame(width: 240, height: 135)
-                                .background(theme.surface, in: .rect(cornerRadius: 18))
+                                .background(theme.surface, in: .rect(cornerRadius: Radius.medium))
                             Text("All Themes").font(.detailText.weight(.semibold))
                             Text("\(Theme.all.count) themes and accents").font(.fineText).foregroundStyle(theme.secondaryText)
                         }
@@ -373,7 +349,6 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.themes")
             }
         }
-        .tvFocusSection()
         .id("look")
     }
 
@@ -474,6 +449,14 @@ struct SettingTile: Identifiable {
     let detail: String
     let kind: Kind
 
+    /// A choice or a link opens something; a switch or an action doesn't.
+    var opens: Bool {
+        switch kind {
+        case .choice, .link: true
+        case .toggle, .action: false
+        }
+    }
+
     var valueText: String {
         switch kind {
         case .toggle(let b): b.wrappedValue ? "On" : "Off"
@@ -497,95 +480,6 @@ struct SettingTile: Identifiable {
     }
 }
 
-/// A tile: icon, title, what it does, and its value — lifting white when focused.
-private struct SettingTileFace: View {
-    let tile: SettingTile
-    let open: Bool
-    @Environment(\.isFocused) private var focused
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
-                Image(systemName: tile.symbol)
-                    .font(.title2.weight(.semibold))
-                    .frame(width: 60, height: 60)
-                    .background(focused ? Color.black.opacity(0.07) : theme.primaryText.opacity(0.08), in: .circle)
-                Spacer(minLength: 12)
-                value
-            }
-            Text(tile.title).font(.headline).lineLimit(1)
-            Text(tile.detail).font(.labelText).opacity(0.7).lineLimit(2, reservesSpace: true)
-        }
-        .foregroundStyle(focused ? .black : theme.primaryText)
-        .padding(24)
-        .background(focused ? Color.white : theme.surface.opacity(0.75), in: .rect(cornerRadius: 26))
-        .scaleEffect(focused ? 1.04 : 1)
-        .shadowWhen(focused, color: .black.opacity(0.3), radius: 18, y: 10)
-        .animation(.spring(duration: 0.3, bounce: 0.2), value: focused)
-    }
-
-    @ViewBuilder
-    private var value: some View {
-        switch tile.kind {
-        case .toggle(let b):
-            // A small switch: a filled knob on the right when on.
-            Capsule()
-                .fill(b.wrappedValue ? (focused ? Color.black : theme.primaryText) : (focused ? Color.black.opacity(0.12) : theme.primaryText.opacity(0.15)))
-                .frame(width: 64, height: 36)
-                .overlay(alignment: b.wrappedValue ? .trailing : .leading) {
-                    Circle().fill(b.wrappedValue ? (focused ? Color.white : theme.backgroundBottom) : (focused ? Color.black.opacity(0.45) : theme.primaryText.opacity(0.6)))
-                        .frame(width: 28, height: 28).padding(4)
-                }
-                .animation(.spring(duration: 0.25), value: b.wrappedValue)
-        case .choice:
-            HStack(spacing: 8) {
-                Text(tile.valueText).font(.detailText.weight(.semibold)).lineLimit(1)
-                Image(systemName: open ? "chevron.up" : "chevron.down").font(.labelText.weight(.bold)).opacity(0.6)
-            }
-        case .action(let value, _):
-            if let value { Text(value).font(.detailText.weight(.semibold)) }
-        case .link(let value, _):
-            HStack(spacing: 8) {
-                if let value { Text(value).font(.detailText.weight(.semibold)).lineLimit(1) }
-                Image(systemName: "chevron.right").font(.labelText.weight(.bold)).opacity(0.6)
-            }
-        }
-    }
-}
-
-/// Tiles in rows (not lazy: a lazy grid builds tiles only once they're on
-/// screen, and Down from the section above found nothing to land on).
-private struct TileGrid<Tile: View>: View {
-    let tiles: [SettingTile]
-    let columns: Int
-    @ViewBuilder let tile: (SettingTile) -> Tile
-
-    var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 30, verticalSpacing: 30) {
-            ForEach(Array(stride(from: 0, to: tiles.count, by: columns)), id: \.self) { start in
-                GridRow {
-                    ForEach(tiles[start..<min(start + columns, tiles.count)]) { tile($0) }
-                }
-            }
-        }
-        .tvFocusSection()
-    }
-}
-
-private struct SectionTitle: View {
-    let title: String
-    let lede: String
-    @Environment(\.theme) private var theme
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.title3.weight(.bold)).foregroundStyle(theme.primaryText)
-            Text(lede).font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// Who's signed in: switch, approve another device, sign out.
 private struct AccountCard: View {
     @Binding var confirmSignOut: Bool
@@ -595,13 +489,13 @@ private struct AccountCard: View {
 
     var body: some View {
         if let session = app.session {
-            HStack(spacing: 40) {
+            HStack(spacing: Space.xxxl) {
                 UserAvatar(size: 150)
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Space.s) {
                     Text(session.account.userName).font(.sectionTitle).foregroundStyle(theme.primaryText)
                     Text("\(session.server.name) · \(session.server.url.host() ?? session.server.url.absoluteString)\(session.server.version.map { " · Jellyfin \($0)" } ?? "")")
                         .font(.detailText).foregroundStyle(theme.secondaryText)
-                    HStack(spacing: 16) {
+                    HStack(spacing: Space.l) {
                         ForEach(app.accounts.accounts.filter { $0.id != session.id }) { other in
                             Pill("Switch to \(other.userName)", systemImage: "person.2", size: .small, alwaysShowsTitle: true) { app.switchAccount(other.id) }
                         }
@@ -612,12 +506,12 @@ private struct AccountCard: View {
                         Pill("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", size: .small, alwaysShowsTitle: true) { confirmSignOut = true }
                             .accessibilityIdentifier("settings.signOut")
                     }
-                    .padding(.top, 14)
+                    .padding(.top, Space.l)
                 }
                 Spacer()
             }
             .padding(PanelMetrics.padding)
-            .background(theme.surface.opacity(0.55), in: .rect(cornerRadius: PanelMetrics.radius))
+            .background(theme.surface.opacity(Dim.tertiary), in: .rect(cornerRadius: PanelMetrics.radius))
             .tvFocusSection()
             .approvesDevices(isPresented: $approving)
         }
@@ -690,8 +584,8 @@ extension SettingsView {
             Section {
                 FormAccount(confirmSignOut: $confirmSignOut)
             } header: {
-                Text("Settings").font(.largeTitle.bold()).foregroundStyle(theme.primaryText).textCase(nil)
-                    .padding(.bottom, 8)
+                Text("Settings").font(.pageTitle).foregroundStyle(theme.primaryText).textCase(nil)
+                    .padding(.bottom, Space.s)
             }
             formSection("Watching", watchingTiles(settings))
             formLibraries(settings)
@@ -706,10 +600,10 @@ extension SettingsView {
             Section {
                 ForEach(Theme.signature) { t in
                     Button { themes.select(t) } label: {
-                        HStack(spacing: 14) {
+                        HStack(spacing: Space.l) {
                             Circle().fill(t.accent).frame(width: 22, height: 22)
-                                .overlay { Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1) }
-                            VStack(alignment: .leading, spacing: 2) {
+                                .overlay { Circle().strokeBorder(.white.opacity(Dim.trace), lineWidth: 1) }
+                            VStack(alignment: .leading, spacing: Space.xxs) {
                                 Text(t.name).foregroundStyle(theme.primaryText)
                                 Text(t.tagline).font(.smallText).foregroundStyle(theme.secondaryText)
                             }
@@ -798,7 +692,7 @@ extension SettingsView {
 
     private func label(_ tile: SettingTile) -> some View {
         Label {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
                 Text(tile.title).foregroundStyle(tile.id.hasPrefix("remove") ? .red : theme.primaryText)
                 Text(tile.detail).font(.smallText).foregroundStyle(theme.secondaryText)
             }
@@ -811,14 +705,14 @@ extension SettingsView {
         Button(action: run) {
             HStack {
                 Label {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
                         Text(title).foregroundStyle(theme.primaryText)
                         if let detail { Text(detail).font(.smallText).foregroundStyle(theme.secondaryText) }
                     }
                 } icon: { Image(systemName: symbol).foregroundStyle(theme.accent) }
                 Spacer()
                 if let value { Text(value).foregroundStyle(theme.secondaryText) }
-                Image(systemName: "chevron.right").font(.smallText.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(0.6))
+                Image(systemName: "chevron.right").font(.smallText.weight(.semibold)).foregroundStyle(theme.secondaryText.opacity(Dim.secondary))
             }
         }
     }
@@ -833,16 +727,16 @@ private struct FormAccount: View {
 
     var body: some View {
         if let session = app.session {
-            HStack(spacing: 16) {
+            HStack(spacing: Space.l) {
                 UserAvatar(size: 60)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(session.account.userName).font(.title3.weight(.semibold)).foregroundStyle(theme.primaryText)
-                    Text(session.server.name).font(.subheadline).foregroundStyle(theme.secondaryText)
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(session.account.userName).font(.sectionTitle).foregroundStyle(theme.primaryText)
+                    Text(session.server.name).font(.lineSubtitle).foregroundStyle(theme.secondaryText)
                     Text("\(session.server.url.host() ?? session.server.url.absoluteString)\(session.server.version.map { " · Jellyfin \($0)" } ?? "")")
                         .font(.smallText).foregroundStyle(theme.secondaryText)
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, Space.s)
             ForEach(app.accounts.accounts.filter { $0.id != session.id }) { other in
                 Button("Switch to \(other.userName)", systemImage: "person.2") { app.switchAccount(other.id) }
             }

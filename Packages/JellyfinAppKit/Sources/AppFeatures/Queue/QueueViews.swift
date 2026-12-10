@@ -41,7 +41,7 @@ struct QueueSection: View {
             // One row, like Home's others: sideways, as far as the plan goes.
             CardRow(.wide, slots) { s, width in
                 LandscapeCard(s.slot.entry.item, width: width) { app.play(s.slot.entry.item) }
-                    .overlay(alignment: .topLeading) { TimeBadge(slot: s.slot).padding(12) }
+                    .overlay(alignment: .topLeading) { TimeBadge(slot: s.slot).padding(Space.m) }
                     .contextMenu { ItemContextMenu(item: s.slot.entry.item) }
                     .accessibilityIdentifier("card.queue.\(s.id)")
                     .reportsFocus(s.slot.entry.item, row: "queue")
@@ -59,7 +59,7 @@ struct QueueControls: View {
     @Environment(\.navigate) private var navigate
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: Space.l) {
             if let first = store.plan.entries.first {
                 Pill("Play Queue", systemImage: "play.fill", size: .small, prominent: true) { app.play(first.item) }
                     .accessibilityIdentifier("queue.play")
@@ -93,15 +93,15 @@ private struct TimeBadge: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Space.s) {
             if slot.entry.ambient { Image(systemName: "sparkles") }
             Text(slot.entry.ambient ? "Suggested · \(QueueWords.time(slot))" : QueueWords.time(slot))
         }
         .font(.labelText.weight(.bold))
         .foregroundStyle(slot.overruns ? .white : .black)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(slot.overruns ? Color.red.opacity(0.8) : Color.white.opacity(0.9), in: .capsule)
+        .padding(.horizontal, Space.m)
+        .padding(.vertical, Space.s)
+        .background(slot.overruns ? Color.red.opacity(Dim.secondary) : Color.white.opacity(Dim.strong), in: .capsule)
     }
 }
 
@@ -118,7 +118,7 @@ struct QueuePage: View {
                 Text("Add things from any page with “Add to Queue” — or hold Select on a card.")
                     .font(.detailText).foregroundStyle(theme.secondaryText)
             }
-            VStack(spacing: 14) {
+            VStack(spacing: Space.l) {
                 ForEach(store.timeline, id: \.entry.id) { slot in
                     QueueRow(slot: slot, store: store)
                 }
@@ -134,25 +134,25 @@ private struct QueueRow: View {
 
     var body: some View {
         let item = slot.entry.item
-        HStack(spacing: 28) {
-            Text(QueueWords.time(slot)).font(.headline.monospacedDigit()).foregroundStyle(slot.overruns ? .red : theme.primaryText).frame(width: 150, alignment: .leading)
+        HStack(spacing: Space.xxl) {
+            Text(QueueWords.time(slot)).font(.lineTitle.monospacedDigit()).foregroundStyle(slot.overruns ? .red : theme.primaryText).frame(width: 150, alignment: .leading)
             Artwork(item: item, kind: .landscape, width: 220)
                 .frame(width: 220, height: 124)
-                .clipShape(.rect(cornerRadius: 14))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.seriesName ?? item.name ?? "").font(.headline).foregroundStyle(theme.primaryText).lineLimit(1)
-                Text([item.seriesName != nil ? item.name : nil, "\(Int(QueuePlan.remaining(item) / 60)) min", slot.entry.ambient ? "suggested" : nil].compactMap { $0 }.joined(separator: " · "))
+                .clipShape(.rect(cornerRadius: Radius.medium))
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(item.seriesName ?? item.name ?? "").font(.lineTitle).foregroundStyle(theme.primaryText).lineLimit(1)
+                Text(Facts.join([item.seriesName != nil ? item.name : nil, "\(Int(QueuePlan.remaining(item) / 60)) min", slot.entry.ambient ? "suggested" : nil]))
                     .font(.detailText).foregroundStyle(theme.secondaryText).lineLimit(1)
             }
             Spacer()
-            HStack(spacing: 14) {
+            HStack(spacing: Space.l) {
                 Pill("Earlier", systemImage: "arrow.up", size: .small) { store.move(slot.entry.id, by: -1) }
                 Pill("Later", systemImage: "arrow.down", size: .small) { store.move(slot.entry.id, by: 1) }
                 Pill(slot.entry.ambient ? "Not Now" : "Remove", systemImage: "xmark", size: .small) { store.remove(slot.entry.id) }
             }
         }
-        .padding(18)
-        .background(theme.surface.opacity(0.6), in: .rect(cornerRadius: 22))
+        .padding(Space.l)
+        .background(theme.surface.opacity(Dim.secondary), in: .rect(cornerRadius: Radius.large))
         .tvFocusSection()
     }
 }

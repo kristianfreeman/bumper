@@ -23,14 +23,14 @@ struct EndCardView: View {
 
     var body: some View {
         let item = controller.item
-        VStack(spacing: tv ? 44 : 22) {
-            VStack(spacing: tv ? 8 : 3) {
+        VStack(spacing: EndCardMetrics.gap) {
+            VStack(spacing: EndCardMetrics.headingGap) {
                 Text("That was \(Self.thatWas(item))")
-                    .font(tv ? .callout : .footnote)
-                    .foregroundStyle(.white.opacity(0.65))
-                Text("What now?").font(tv ? .title2.bold() : .title3.bold())
+                    .font(.overlaySmall)
+                    .foregroundStyle(.white.opacity(Dim.secondary))
+                Text("What now?").font(.sectionTitle)
             }
-            let layout = phone ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: tv ? 32 : 14))
+            let layout = phone ? AnyLayout(VStackLayout(spacing: Space.m)) : AnyLayout(HStackLayout(alignment: .top, spacing: EndCardMetrics.choiceGap))
             layout {
                 if let next = card.next {
                     let words = ItemAbout.nextLines(next, after: item)
@@ -43,7 +43,7 @@ struct EndCardView: View {
                 }
                 if let another = card.another {
                     EndChoice(kicker: "Next in your shows", title: another.seriesName ?? another.name ?? "",
-                              detail: [another.episodeLabel, another.seriesName == nil ? nil : another.name].compactMap { $0 }.joined(separator: " · "),
+                              detail: Facts.join([another.episodeLabel, another.seriesName == nil ? nil : another.name]),
                               facts: facts(another), about: another.overview(hidingSpoilers: hideSpoilers),
                               art: another, id: "end-another", focus: focus) {
                         Task { await controller.playAnother() }
@@ -62,11 +62,11 @@ struct EndCardView: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)       // all as tall as the tallest
-            .frame(maxWidth: phone ? .infinity : (tv ? 1720 : 1100))
+            .frame(maxWidth: EndCardMetrics.width)
             if card.atCredits {
                 Button("Keep the Credits") { controller.keepCredits() }
-                    .font(tv ? .callout : .footnote.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .font(.labelText.weight(.semibold))
+                    .foregroundStyle(.white.opacity(Dim.secondary))
                     #if !os(tvOS)
                     .buttonStyle(.plain)
                     #endif
@@ -74,9 +74,9 @@ struct EndCardView: View {
                     .accessibilityIdentifier("option.end-credits")
             }
         }
-        .padding(.horizontal, phone ? 16 : 40)
+        .padding(.horizontal, EndCardMetrics.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(card.atCredits ? 0.72 : 0.94).ignoresSafeArea())
+        .background(Color.black.opacity(card.atCredits ? Dim.secondary : Dim.strong).ignoresSafeArea())
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .tvFocusSection()
@@ -106,7 +106,7 @@ struct EndCardView: View {
     /// would end if it started after this one.
     private func facts(_ other: BaseItem) -> String? {
         var parts: [String] = []
-        if let runtime = other.runtime { parts.append(MetadataLine.runtimeString(runtime)) }
+        if let runtime = other.runtime { parts.append(Facts.runtime(runtime)) }
         if let score = other.communityRating { parts.append("★ " + score.formatted(.number.precision(.fractionLength(1)))) }
         if let end = controller.upNextEnds([other]).first, other.runtime != nil {
             parts.append("ends " + end.formatted(date: .omitted, time: .shortened))
@@ -170,50 +170,50 @@ private struct EndChoice: View {
 
         var body: some View {
             let tv = choice.tv, phone = choice.phone
-            let artWidth: CGFloat = tv ? 380 : (phone ? 112 : 240)
-            let stack = phone ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading, spacing: tv ? 16 : 10))
+            let artWidth = EndCardMetrics.art
+            let stack = phone ? AnyLayout(HStackLayout(spacing: Space.m)) : AnyLayout(VStackLayout(alignment: .leading, spacing: EndCardMetrics.stackGap))
             stack {
                 Group {
                     if let art = choice.art {
                         Artwork(item: art, kind: .landscape, width: artWidth)
                     } else {
                         Image(systemName: choice.symbol ?? "circle")
-                            .font(.system(size: tv ? 64 : (phone ? 22 : 34), weight: .light))
+                            .font(.endCardSymbol)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(.white.opacity(0.08))
+                            .background(.white.opacity(Dim.wash))
                     }
                 }
                 .frame(width: phone ? artWidth : nil, height: phone ? artWidth * 9 / 16 : nil)
                 .frame(maxWidth: phone ? nil : .infinity)
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: tv ? 16 : 9))
-                VStack(alignment: .leading, spacing: tv ? 4 : 2) {
+                .clipShape(.rect(cornerRadius: EndCardMetrics.artRadius))
+                VStack(alignment: .leading, spacing: EndCardMetrics.lineGap) {
                     if let kicker = choice.kicker {
                         Text(kicker)
                             .textCase(.uppercase)
-                            .font((tv ? Font.caption : .caption2).weight(.bold))
-                            .foregroundStyle(choice.accent ?? .white.opacity(0.6))
+                            .font(.fineText.weight(.bold))
+                            .foregroundStyle(choice.accent ?? .white.opacity(Dim.secondary))
                             .contentTransition(.numericText(countsDown: true))
                     }
-                    Text(choice.title).font(tv ? .headline : .subheadline.weight(.bold)).lineLimit(2)
+                    Text(choice.title).font(.lineTitle).lineLimit(Truncation.name)
                     if let detail = choice.detail, !detail.isEmpty {
-                        Text(detail).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+                        Text(detail).font(.labelText).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(2)
                     }
                     if let facts = choice.facts {
-                        Text(facts).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                            .padding(.top, tv ? 4 : 2)
+                        Text(facts).font(.labelText.weight(.semibold).monospacedDigit()).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(1)
+                            .padding(.top, EndCardMetrics.lineGap)
                     }
                     if let about = choice.about, !about.isEmpty {
-                        Text(about).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(phone ? 2 : 3)
+                        Text(about).font(.labelText).foregroundStyle(.white.opacity(Dim.secondary)).lineLimit(EndCardMetrics.proseLines)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, tv ? 6 : 3)
+                            .padding(.top, EndCardMetrics.lineGap)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(tv ? 18 : 10)
+            .padding(EndCardMetrics.inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(.white.opacity(tv && focused ? 0.2 : 0.09), in: .rect(cornerRadius: tv ? 24 : 14))
+            .background(.white.opacity(tv && focused ? Dim.trace : Dim.wash), in: .rect(cornerRadius: EndCardMetrics.radius))
             .overlay(alignment: .bottom) {
                 if let progress = choice.progress, progress > 0 {
                     GeometryReader { g in
@@ -223,15 +223,15 @@ private struct EndChoice: View {
                     .frame(height: 3)
                 }
             }
-            .clipShape(.rect(cornerRadius: tv ? 24 : 14))
+            .clipShape(.rect(cornerRadius: EndCardMetrics.radius))
             .overlay {
                 if let accent = choice.accent, !tv || !focused {
-                    RoundedRectangle(cornerRadius: tv ? 24 : 14).stroke(accent, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: EndCardMetrics.radius).stroke(accent, lineWidth: 2)
                 }
             }
-            .scaleEffect(tv && focused ? 1.05 : 1)
-            .shadow(color: .black.opacity(tv && focused ? 0.5 : 0), radius: 24, y: 12)
-            .animation(.easeOut(duration: 0.15), value: focused)
+            .scaleEffect(tv && focused ? Layout.cardLift : 1)
+            .shadowWhen(tv && focused, color: .black.opacity(Dim.tertiary), radius: 24, y: 12)
+            .animation(Motion.focus, value: focused)
             .contentShape(.rect)
         }
     }

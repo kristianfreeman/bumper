@@ -110,8 +110,8 @@ struct ProfileView: View {
                     .font(.pageTitleSmall).foregroundStyle(theme.primaryText)
                 if model.user?.policy?.isAdministrator == true {
                     Text("Administrator").font(.labelText.weight(.semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(theme.accent.opacity(0.2), in: .capsule)
+                        .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
+                        .background(theme.accent.opacity(Dim.trace), in: .capsule)
                         .foregroundStyle(theme.accent)
                 }
                 if let active = model.user?.lastActivityDate {
@@ -196,7 +196,7 @@ struct StatTile: View {
     var body: some View {
         Panel {
             VStack(alignment: .leading, spacing: MastheadMetrics.lineGap) {
-                Image(systemName: symbol).font(.title3).foregroundStyle(theme.accent)
+                Image(systemName: symbol).font(.symbol).foregroundStyle(theme.accent)
                 Text(value ?? "–").font(.statValue).foregroundStyle(theme.primaryText)
                     .lineLimit(1).minimumScaleFactor(0.5)
                     .contentTransition(.numericText())

@@ -37,7 +37,8 @@ extension BrowseSection {
     }
 }
 
-/// One Discover line: three of its posters, its name, its line of copy.
+/// One Discover line: three of its posters and its name — the posters say
+/// what's inside; a line of copy under it only repeated the name.
 /// Asks for its cards as it comes into view (a line with none goes).
 struct DiscoverLine: View {
     let section: BrowseSection
@@ -45,9 +46,7 @@ struct DiscoverLine: View {
     @Environment(\.navigate) private var navigate
 
     var body: some View {
-        let subtitle = section.subtitle.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-            ?? section.total.map { "\($0.formatted()) in all" }
-        Line(section.title, subtitle: subtitle ?? " ", leading: .posters(Array(section.items.prefix(3)))) { section.open(navigate) }
+        Line(section.title, leading: .posters(Array(section.items.prefix(3)))) { section.open(navigate) }
             .accessibilityIdentifier("discover.\(section.id)")
             .onAppear { if section.items.isEmpty { onNear?(section.id) } }
             .equatable(by: DiscoverKey(section))
@@ -56,8 +55,8 @@ struct DiscoverLine: View {
 
 /// What a Discover line shows: it redraws only when that changes.
 private struct DiscoverKey: Equatable {
-    let id: String, title: String, subtitle: String?, posters: [String]
-    init(_ s: BrowseSection) { id = s.id; title = s.title; subtitle = s.subtitle; posters = s.items.prefix(3).map(\.id) }
+    let id: String, title: String, posters: [String]
+    init(_ s: BrowseSection) { id = s.id; title = s.title; posters = s.items.prefix(3).map(\.id) }
 }
 
 private extension View {
@@ -99,6 +98,13 @@ struct ShelfSection: View, Equatable {
         }
     }
 
+    /// How long it is, or (started) how long's left.
+    static func timeLine(_ item: BaseItem) -> String? {
+        guard let runtime = item.runtime else { return nil }
+        guard let at = item.resumePosition, at < runtime else { return Facts.runtime(runtime) }
+        return Facts.runtime(runtime - at) + " left"
+    }
+
     /// A page behind the row: more than it shows.
     private var hasMore: Bool {
         section.seeAll != nil || section.arrivalsSpec != nil || section.playlistsLibrary != nil || section.collection != nil || section.musicGrid != nil
@@ -117,10 +123,11 @@ struct ShelfSection: View, Equatable {
                     .contextMenu { ItemContextMenu(item: item) }
             }
         case .poster:
-            if section.id == "nextup" {
-                // The show, and where you are in it: "S2 · E4 · 23m".
+            if section.isActNow {
+                // The show, and where you are in it: "S2 · E4 · 23m" (next),
+                // "S2 · E4 · 12m left" (started).
                 PosterCard(item, width: width, title: item.seriesName ?? item.name,
-                           detail: [item.episodeLabel, item.runtime.map(MetadataLine.runtimeString)].compactMap { $0 }.joined(separator: " · ")) {
+                           detail: Facts.join([item.episodeLabel, Self.timeLine(item)])) {
                     app.select(item, navigate: navigate)
                 }
                 .contextMenu { ItemContextMenu(item: item) }
@@ -200,16 +207,16 @@ struct ViewAllTile: View {
         @Environment(\.theme) private var theme
 
         var body: some View {
-            VStack(spacing: 8) {
-                Image(systemName: "square.grid.2x2").font(.title2.weight(.semibold))
+            VStack(spacing: Space.s) {
+                Image(systemName: "square.grid.2x2").font(.symbolLarge.weight(.semibold))
                 Text("View all").font(.labelText.weight(.semibold))
-                if let count { Text(count.formatted()).font(.fineText).opacity(0.7) }
+                if let count { Text(count.formatted()).font(.fineText).opacity(Dim.secondary) }
             }
             .foregroundStyle(focused ? .black : theme.primaryText)
             .frame(width: width, height: width * aspect)
-            .background(focused ? Color.white : theme.surface, in: .rect(cornerRadius: 12))
+            .background(focused ? Color.white : theme.surface, in: .rect(cornerRadius: Radius.medium))
             .scaleEffect(focused ? Layout.cardLift : 1)
-            .animation(.smooth(duration: 0.24), value: focused)
+            .animation(Motion.focus, value: focused)
         }
     }
 }

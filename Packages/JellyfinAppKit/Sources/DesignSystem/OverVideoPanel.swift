@@ -18,7 +18,7 @@ extension View {
     @ViewBuilder
     public func overVideoPanel(cornerRadius: CGFloat) -> some View {
         if EffectsTier.lightweight {
-            background(Color.black.opacity(0.78), in: .rect(cornerRadius: cornerRadius))
+            background(Color.black.opacity(Dim.secondary), in: .rect(cornerRadius: cornerRadius))
         } else {
             glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
         }

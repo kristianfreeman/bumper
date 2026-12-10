@@ -80,7 +80,7 @@ enum TopShelfWriter {
         var subtitle: String?
         if item.seriesName != nil {
             let number = item.parentIndexNumber.flatMap { s in item.indexNumber.map { "S\(s) E\($0)" } }
-            subtitle = [number, item.name].compactMap { $0 }.joined(separator: " · ")
+            subtitle = Facts.join([number, item.name])
         } else if let year = item.productionYear {
             subtitle = String(year)
         }

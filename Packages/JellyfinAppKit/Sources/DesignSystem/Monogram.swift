@@ -43,11 +43,11 @@ public struct Monogram: View {
             Text(Self.initials(name))
                 .font(.system(size: size * (Self.initials(name).count > 1 ? 0.38 : 0.46), weight: .bold, design: .serif))
                 .foregroundStyle(Color(red: 0.92, green: 0.89, blue: 0.82))           // paper
-                .shadow(color: .black.opacity(0.18), radius: size * 0.02, y: size * 0.015)
+                .shadow(color: .black.opacity(Dim.wash), radius: size * 0.02, y: size * 0.015)
         }
         .frame(width: size, height: size)
         .clipShape(.circle)
-        .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: max(1, size * 0.012)))
+        .overlay(Circle().strokeBorder(.white.opacity(Dim.wash), lineWidth: max(1, size * 0.012)))
         .accessibilityHidden(true)
     }
 }

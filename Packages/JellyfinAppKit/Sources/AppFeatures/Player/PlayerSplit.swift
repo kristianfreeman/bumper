@@ -83,6 +83,19 @@ struct PlayerSplit: Equatable {
         return nil
     }
 
+    /// The fold down the middle (iPhone Duo open like a book), when there's
+    /// one: a page each side of it.
+    static func spine(in proxy: GeometryProxy) -> CGRect? {
+        #if os(iOS) && canImport(SwiftUICore, _version: 8.0.85)
+        if #available(iOS 27.1, *) {
+            let down = proxy.reservedRegions(kind: .division)
+                .first { $0.isActive && $0.frame.height > $0.frame.width }
+            if let frame = down?.frame, frame.minX > 120, frame.maxX < proxy.size.width - 120 { return frame }
+        }
+        #endif
+        return nil
+    }
+
     /// The picture's own layers (video, subtitles, the tap target): edge to
     /// edge when full screen; in the band, inside the safe area.
     var picture: PictureFrame { PictureFrame(height: pictureHeight, width: pictureWidth, bleeds: true) }
@@ -127,15 +140,15 @@ struct PlayerPanel: View {
                     findingSubtitles = false
                     controller.subtitleSearch = .idle
                 }
-                .clipShape(.rect(cornerRadius: 20))
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                .clipShape(.rect(cornerRadius: Radius.large))
+                .padding(.horizontal, Space.m)
+                .padding(.bottom, Space.s)
                 .transition(.opacity)
             } else {
                 WatchPanelContent(controller: controller, showsHeader: !sideBySide)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: findingSubtitles)
+        .animation(Motion.change, value: findingSubtitles)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         // A container of its own: on the bare stack the identifier was

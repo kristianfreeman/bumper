@@ -1,5 +1,6 @@
 #if os(macOS)                    // in-process view tests: the Mac's `swift test`
 @testable import AppFeatures
+import DesignSystem
 import SwiftUI
 import Testing
 
@@ -16,7 +17,7 @@ extension OnScreen {
             let wide = Screen(route: "audiobook:book-0", size: Screen.wide)
             let widePlay = try await wide.wait(for: "audiobook.play")
             wide.snapshot("audiobook-wide")
-            #expect(widePlay.frame.maxX <= Screen.wide.width && widePlay.frame.minX > Screen.wide.width / 3, "beside the cover: \(widePlay.frame)")
+            #expect(widePlay.frame.maxX <= Screen.wide.width && widePlay.frame.minX > MastheadMetrics.picture, "beside the cover: \(widePlay.frame)")
         }
     }
 }

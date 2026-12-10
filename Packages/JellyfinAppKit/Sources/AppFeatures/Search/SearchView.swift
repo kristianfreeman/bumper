@@ -36,7 +36,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        Page(nil, keepsBar: true) {
+        Page(Platform.isTV ? nil : "Search", keepsBar: true) {      // the TV's keyboard heads its own
             if let understood, understood.words == term {
                 UnderstoodSection(understood: understood)
             }
@@ -48,13 +48,12 @@ struct SearchView: View {
             if !query.isEmpty && results.isEmpty && understood == nil {
                 Group {
                     if searching {
-                        ProgressView().controlSize(.large)
+                        WaitingCards(.poster, count: 6, row: true)
                             .accessibilityIdentifier("search.loading")
                     } else {
-                        ContentUnavailableView.search(text: query)
+                        EmptyState("No Results", symbol: "magnifyingglass", message: "Nothing matches “\(query)”. Check the spelling, or try a title, a person or a genre.")
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 360)          // centred under the keyboard
             }
         }
         .onAppear {

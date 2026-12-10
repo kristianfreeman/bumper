@@ -44,7 +44,7 @@ private struct SpoilerBlur: ViewModifier {
             .overlay {
                 if blurred {
                     if revealable {
-                        Button { withAnimation(.easeOut(duration: 0.3)) { revealed = true } } label: { RevealHint() }
+                        Button { withAnimation(Motion.change) { revealed = true } } label: { RevealHint() }
                             .buttonStyle(RevealStyle())
                             .accessibilityLabel("Show the description")
                             .accessibilityHint("It may give away what happens")
@@ -64,7 +64,7 @@ private struct RevealHint: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: Platform.isTV ? 16 : 10, style: .continuous)
-            .fill(.white.opacity(focused ? 0.14 : 0.001))
+            .fill(.white.opacity(focused ? Dim.wash : Dim.touchable))
             .overlay {
                 if focused {
                     Label("Show", systemImage: "eye").font(.detailText.weight(.semibold)).foregroundStyle(.white)
@@ -72,14 +72,14 @@ private struct RevealHint: View {
                 }
             }
             .padding(Platform.isTV ? -10 : -4)
-            .animation(.easeOut(duration: 0.2), value: focused)
+            .animation(Motion.focus, value: focused)
             .contentShape(.rect)
     }
 }
 
 private struct RevealStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+        configuration.label.opacity(configuration.isPressed ? Dim.secondary : 1)
     }
 }
 
@@ -314,7 +314,7 @@ public struct Artwork: View {
             guard !settling, let request, let source, fresh == nil, ImagePipeline.shared.cachedImage(for: request) == nil else { return }
             if let fetched = try? await ImagePipeline.shared.image(for: request) {
                 // Ease in rather than pop.
-                withAnimation(.easeOut(duration: 0.2)) { loaded = (request.key, source, fetched) }
+                withAnimation(Motion.change) { loaded = (request.key, source, fetched) }
             }
         }
     }

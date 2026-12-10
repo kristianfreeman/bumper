@@ -70,10 +70,10 @@ private struct TVCardLift<S: Shape>: ViewModifier {
             // Under the picture only, and only while focused (a shadow costs
             // an offscreen pass; one card's is nothing, a row's was jank).
             .background {
-                if focused { shape.fill(.black).shadow(color: .black.opacity(0.5), radius: 22, y: 16) }
+                if focused { shape.fill(.black).shadow(color: .black.opacity(Dim.tertiary), radius: 22, y: 16) }
             }
             .scaleEffect(focused ? Layout.cardLift : 1)
-            .animation(.smooth(duration: 0.24), value: focused)
+            .animation(Motion.focus, value: focused)
             // Nothing of the system's on top (a borderless button can give its image one).
             .hoverEffectDisabled()
     }
@@ -86,7 +86,7 @@ private struct MacHoverLift: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scaleEffect(hovering ? 1.03 : 1)
-            .animation(.spring(duration: 0.25), value: hovering)
+            .animation(Motion.change, value: hovering)
             .onHover { hovering = $0 }
     }
 }
@@ -176,7 +176,7 @@ extension View {
                     .onExitCommand { item.wrappedValue = nil }
             }
         }
-        .animation(.easeOut(duration: 0.2), value: item.wrappedValue?.id)
+        .animation(Motion.change, value: item.wrappedValue?.id)
         #else
         fullScreenCover(item: item, content: content)
         #endif
@@ -191,7 +191,7 @@ extension View {
                     .onExitCommand { isPresented.wrappedValue = false }
             }
         }
-        .animation(.easeOut(duration: 0.2), value: isPresented.wrappedValue)
+        .animation(Motion.change, value: isPresented.wrappedValue)
         #else
         fullScreenCover(isPresented: isPresented, content: content)
         #endif

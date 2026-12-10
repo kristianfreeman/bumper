@@ -15,17 +15,17 @@ public struct Panel<Content: View>: View {
             content
                 .padding(PanelMetrics.padding)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.surface.opacity(focused ? 1 : 0.7), in: .rect(cornerRadius: PanelMetrics.radius))
-                .overlay(RoundedRectangle(cornerRadius: PanelMetrics.radius).strokeBorder(theme.accent.opacity(focused ? 0.8 : 0), lineWidth: 3))
+                .background(theme.surface.opacity(focused ? 1 : Dim.secondary), in: .rect(cornerRadius: PanelMetrics.radius))
+                .overlay(RoundedRectangle(cornerRadius: PanelMetrics.radius).strokeBorder(theme.accent.opacity(focused ? Dim.secondary : 0), lineWidth: 3))
                 .scaleEffect(focused ? 1.03 : 1)
                 .focusable()
                 .focused($focused)
-                .animation(.easeOut(duration: 0.18), value: focused)
+                .animation(Motion.focus, value: focused)
         } else {
             content
                 .padding(PanelMetrics.padding)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.surface.opacity(0.7), in: .rect(cornerRadius: PanelMetrics.radius))
+                .background(theme.surface.opacity(Dim.secondary), in: .rect(cornerRadius: PanelMetrics.radius))
         }
     }
 }
@@ -39,7 +39,7 @@ public struct Meter: View {
     public init(_ fraction: Double) { self.fraction = fraction }
 
     public var body: some View {
-        Capsule().fill(theme.accent.opacity(0.85))
+        Capsule().fill(theme.accent.opacity(Dim.secondary))
             .scaleEffect(x: max(0.03, min(1, fraction)), anchor: .leading)
             .frame(maxWidth: .infinity)
             .frame(height: PanelMetrics.meter)

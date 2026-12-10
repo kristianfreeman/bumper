@@ -83,11 +83,11 @@ struct PlayerView: View {
                     .modifier(split.picture)
                 if engine.pictureInPicture?.isActive == true {
                     // Floating, with the screen still here (you left the app and came back).
-                    VStack(spacing: 10) {
-                        Image(systemName: "pip").font(.system(size: 44, weight: .light))
-                        Text("Playing in Picture in Picture").font(.callout)
+                    VStack(spacing: Space.m) {
+                        Image(systemName: "pip").font(.symbolLarge.weight(.light))
+                        Text("Playing in Picture in Picture").font(.symbolSmall)
                     }
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(Dim.secondary))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
                     .modifier(split.picture)
@@ -183,8 +183,8 @@ struct PlayerView: View {
                 if let width = split.pictureWidth, let height = split.pictureHeight {
                     // Side by side: what it is, under the picture.
                     WatchHeader(controller: controller)
-                        .padding(.horizontal, 28)
-                        .padding(.top, 18)
+                        .padding(.horizontal, Space.xxl)
+                        .padding(.top, Space.l)
                         .frame(width: width, alignment: .topLeading)
                         .padding(.top, height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -224,7 +224,7 @@ struct PlayerView: View {
             if app.showsPerformanceHUD, let engine = controller?.engine {
                 EngineStatsView(stats: engine.stats, format: engine.videoFormat)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(40)
+                    .padding(Space.xxxl)
                     .allowsHitTesting(false)
             }
         }
@@ -246,9 +246,9 @@ struct PlayerView: View {
             .onKeyPress(.downArrow) { if chromeVisible { showsMore = true } else { showChrome() }; return .handled }
             .onKeyPress(.escape) { handleExit(); return .handled }
             #endif
-            .animation(.easeInOut(duration: 0.22), value: chromeVisible)
-            .animation(.spring(duration: 0.28), value: openPanel)
-            .animation(.easeInOut(duration: 0.3), value: controller?.endCard == nil)
+            .animation(Motion.change, value: chromeVisible)
+            .animation(Motion.change, value: openPanel)
+            .animation(Motion.change, value: controller?.endCard == nil)
             .task {
                 // Back from Picture in Picture: the same playback, where it is.
                 if let floating = app.floatingPlayer {
@@ -338,10 +338,10 @@ struct PlayerView: View {
         if phase == nil || phase == .preparing || phase == .playing && controller?.isStarting == true {
             ZStack {
                 FocusBackdrop(request.item)
-                VStack(spacing: 30) {
+                VStack(spacing: Space.xxl) {
                     ProgressView().scaleEffect(1.6)
-                    VStack(spacing: Platform.isTV ? 12 : 6) {
-                        Text(request.item.name ?? "").font(.title3).foregroundStyle(theme.primaryText)
+                    VStack(spacing: Space.s) {
+                        Text(request.item.name ?? "").font(.sectionTitle).foregroundStyle(theme.primaryText)
                         SlowStartNote(resumingAt: request.resumePoint)
                     }
                 }
@@ -349,11 +349,8 @@ struct PlayerView: View {
             .allowsHitTesting(false)                 // a tap still brings up the controls
             .transition(.opacity)
         } else if case .failed(let message) = phase {
-            ContentUnavailableView {
-                Label("Can't play this", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            }
+            EmptyState("Can’t Play This", symbol: "exclamationmark.triangle", message: message)
+                .environment(\.theme, .bumper)
         }
     }
 
@@ -363,12 +360,12 @@ struct PlayerView: View {
             Button {
                 Task { await controller.skip(segment) }
             } label: {
-                Label(label(for: segment), systemImage: "forward.end.fill").font(.headline).padding(.horizontal, 12)
+                Label(label(for: segment), systemImage: "forward.end.fill").font(.lineTitle).padding(.horizontal, Space.m)
             }
             .focused($focus, equals: .skip)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .padding(.horizontal, Platform.isTV ? 90 : Layout.horizontalMargin + 8)
-            .padding(.bottom, Platform.isTV ? (chromeVisible ? 300 : 90) : (chromeVisible ? (docked ? 64 : SubtitleOverlay.controlsHeight) : 16))
+            .padding(.horizontal, TouchMetrics.skipInset)
+            .padding(.bottom, chromeVisible ? (docked && !Platform.isTV ? Space.huge : TouchMetrics.skipRaised) : TouchMetrics.skipRest)
             .transition(.opacity)
         }
     }
@@ -486,14 +483,14 @@ private struct SlowStartNote: View {
     var body: some View {
         let message = SlowStart.message(resumingAt: resumingAt, after: waited)
         Text(message ?? " ")
-            .font(.callout.monospacedDigit())
+            .font(.detailText.monospacedDigit())
             .foregroundStyle(theme.secondaryText)
             .opacity(message == nil ? 0 : 1)
             .accessibilityHidden(message == nil)
             .accessibilityIdentifier("player.startMessage")
             .task {
                 try? await Task.sleep(for: SlowStart.delay)
-                withAnimation(.easeOut(duration: 0.3)) { waited = SlowStart.delay }
+                withAnimation(Motion.change) { waited = SlowStart.delay }
             }
     }
 }
@@ -641,7 +638,7 @@ struct SubtitleOverlay: View {
 
 extension SubtitleOverlay {
     /// The title and timeline at the bottom when the controls are up (off the TV).
-    static var controlsHeight: CGFloat { Layout.device == .phone ? 150 : 190 }
+    static var controlsHeight: CGFloat { TouchMetrics.controlsHeight }
 
     /// Where an aspect-fitted picture sits in a space.
     static func picture(in size: CGSize, aspect: CGFloat?) -> CGRect {
@@ -659,23 +656,23 @@ struct EngineStatsView: View {
     let format: VideoFormatInfo?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("\(stats.engineName) · \(stats.method)").font(.caption.bold())
-            Text("Video: \(stats.video)").font(.caption2)
-            Text("Audio: \(stats.audio)").font(.caption2)
-            HStack(spacing: 20) {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Text("\(stats.engineName) · \(stats.method)").font(.labelText.bold())
+            Text("Video: \(stats.video)").font(.fineText)
+            Text("Audio: \(stats.audio)").font(.fineText)
+            HStack(spacing: Space.xl) {
                 if let mbps = stats.bitrateMbps { Text("\(mbps.formatted(.number.precision(.fractionLength(1)))) Mb/s") }
                 Text("buffer \(Int(stats.bufferedSeconds))s")
                 Text("dropped \(stats.droppedFrames)")
                 Text("stalls \(stats.stalls)")
             }
-            .font(.caption2.monospacedDigit())
+            .font(.fineText.monospacedDigit())
             if !stats.notes.isEmpty {
-                Text("Why: " + stats.notes.joined(separator: "; ")).font(.caption2).foregroundStyle(.secondary)
+                Text("Why: " + stats.notes.joined(separator: "; ")).font(.fineText).foregroundStyle(.secondary)
             }
         }
-        .padding(20)
-        .overVideoPanel(cornerRadius: 16)
+        .padding(Space.xl)
+        .overVideoPanel(cornerRadius: Radius.medium)
         .frame(maxWidth: 900, alignment: .leading)
     }
 }

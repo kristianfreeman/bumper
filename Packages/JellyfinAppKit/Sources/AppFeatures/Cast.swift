@@ -115,7 +115,7 @@ struct CastButton: View {
                         if let tv = cast.connectedTo {
                             Section("Playing to \(tv)") {
                                 if panel != nil {
-                                    Button("Remote and Queue", systemImage: "appletv") { showsRemote = true }
+                                    Button("Remote and Queue", systemImage: "appletvremote.gen4.fill") { showsRemote = true }
                                 }
                                 Button("Disconnect", systemImage: "xmark", role: .destructive) { cast.disconnect() }
                             }
@@ -141,7 +141,7 @@ struct CastButton: View {
 
     private func label(_ cast: CastLink) -> some View {
         Label(cast.connectedTo.map { "Connected to \($0)" } ?? "Play on Apple TV",
-              systemImage: cast.isConnected ? "tv.fill" : "tv")
+              systemImage: cast.isConnected ? "appletvremote.gen4.fill" : "appletvremote.gen4")
             .foregroundStyle(cast.isConnected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
     }
 }
@@ -164,15 +164,15 @@ struct CastBar: View {
     @State private var showsRemote = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.m) {
             Button { showsRemote = true } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     thumbnail
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
                         Text(cast.nowPlaying?.title ?? "Connected to \(cast.connectedTo ?? "Apple TV")")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.lineSubtitle.weight(.semibold))
                             .lineLimit(1)
-                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(detail).font(.labelText).foregroundStyle(.secondary).lineLimit(1)
                             .contentTransition(.numericText())
                     }
                     Spacer(minLength: 0)
@@ -183,7 +183,7 @@ struct CastBar: View {
             .accessibilityIdentifier("cast.bar")
             if let playing = cast.nowPlaying {
                 Button { cast.playPause() } label: {
-                    Image(systemName: playing.paused ? "play.fill" : "pause.fill").font(.title3)
+                    Image(systemName: playing.paused ? "play.fill" : "pause.fill").font(.symbol)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 36, height: 36)
                         .contentShape(.rect)
@@ -193,8 +193,8 @@ struct CastBar: View {
                 .accessibilityIdentifier("cast.playPause")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)                        // the text sits clear of the progress line
+        .padding(.horizontal, Space.l)
+        .padding(.bottom, Space.xs)                        // the text sits clear of the progress line
         .frame(maxHeight: .infinity)                // the bar's full height: the line runs along its foot
         .overlay(alignment: .bottom) { progress }
         .animation(.default, value: cast.nowPlaying?.paused)
@@ -220,19 +220,19 @@ struct CastBar: View {
                     .animation(.linear(duration: 0.5), value: playing.position)
             }
             .frame(height: 2)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 3)
+            .padding(.horizontal, Space.xl)
+            .padding(.bottom, Space.xs)
             .allowsHitTesting(false)
         }
     }
 
     @ViewBuilder private var thumbnail: some View {
         if let url = cast.nowPlaying?.imageURL {
-            AsyncImage(url: url) { $0.resizable().aspectRatio(16 / 9, contentMode: .fill) } placeholder: { Color.secondary.opacity(0.2) }
+            AsyncImage(url: url) { $0.resizable().aspectRatio(16 / 9, contentMode: .fill) } placeholder: { Color.secondary.opacity(Dim.trace) }
                 .frame(width: 48, height: 27)
-                .clipShape(.rect(cornerRadius: 5))
+                .clipShape(.rect(cornerRadius: Radius.small))
         } else {
-            Image(systemName: "tv.fill").font(.body).foregroundStyle(.tint).frame(width: 48)
+            Image(systemName: "tv.fill").font(.symbolSmall).foregroundStyle(.tint).frame(width: 48)
         }
     }
 
@@ -247,19 +247,19 @@ struct CastNoticeBanner: View {
     var body: some View {
         VStack {
             if let notice = cast.notice {
-                HStack(spacing: 12) {
-                    Image(systemName: notice.symbol).font(.title3).foregroundStyle(.tint)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(notice.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if let detail = notice.detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                HStack(spacing: Space.m) {
+                    Image(systemName: notice.symbol).font(.symbol).foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(notice.title).font(.lineSubtitle.weight(.semibold)).lineLimit(1)
+                        if let detail = notice.detail { Text(detail).font(.labelText).foregroundStyle(.secondary).lineLimit(2) }
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.m)
                 .frame(maxWidth: 440)
                 .glassEffect(.regular, in: .capsule)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Space.l)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .id(notice.id)
                 .accessibilityElement(children: .combine)
@@ -272,7 +272,7 @@ struct CastNoticeBanner: View {
             }
             Spacer()
         }
-        .animation(.spring(duration: 0.4, bounce: 0.25), value: cast.notice)
+        .animation(Motion.change, value: cast.notice)
     }
 }
 

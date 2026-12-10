@@ -9,6 +9,8 @@ import SwiftUI
 @Observable
 final class LibraryModel {
     private(set) var sections: [BrowseSection] = []
+    /// Its rows have come in (or there are none): until then, placeholders.
+    private(set) var loadedOnce = false
     /// Because you watched, genres, every collection, the decades (each
     /// loads as it comes into view).
     let shelves = LazyShelves()
@@ -43,7 +45,7 @@ final class LibraryModel {
         var resume = query(["DatePlayed"], .descending, filters: ["IsResumable"])
         if isShows { resume.includeItemTypes = [.episode] }
         var specs: [(String, String, ItemQuery, BrowseSection.Style)] = [
-            ("resume", "Continue Watching", resume, .landscape),
+            ("resume", "Continue Watching", resume, .poster),
             ("recent", "Recently added", query(["DateCreated", "SortName"], .descending), .landscape),
             // Not a row (its page is the button by the title): how many, for both.
             ("all", Self.allTitle(for: library), query(["SortName"], limit: 1), .landscape),
@@ -83,6 +85,7 @@ final class LibraryModel {
             await ContentCache.shared.store(fresh, for: key)
         }
 
+        loadedOnce = true
         let collectionsLibrary = library.collectionType == "movies" ? collections.first : nil
         shelves.replace(await Shelves.library(library, collections: collectionsLibrary, client: client))
     }
@@ -185,6 +188,9 @@ struct LibraryView: View {
         return Page(library.name ?? "Library", lede: model.lede) {
             if let resume {
                 ShelfSection(section: resume, firstCardFocus: $firstFocused).equatable()
+            }
+            if entries.isEmpty && !model.loadedOnce {
+                WaitingLines(8, posters: true)
             }
             LineList(entries) { entry in
                 switch entry {
@@ -369,16 +375,20 @@ struct CollectionPage: View {
             .tvFocusSection()
             if model.items.isEmpty, !model.settled {
                 // Nothing yet: cards' places, still, the size the cards will be.
-                CardGrid(.poster, (0..<16).map(Placeholder.init)) { _, width in PlaceholderCard(width: width, aspect: CardKind.poster.aspect) }
+                WaitingCards(.poster, count: 16)
             } else {
                 ItemGrid(kind: kind, items: model.items, onReachEnd: loadMore)
-                    .opacity(model.refreshing && model.settled ? 0.5 : 1)      // dimmed for a new filter, not the first load
-                    .animation(.easeOut(duration: 0.15), value: model.refreshing)
+                    .opacity(model.refreshing && model.settled ? Dim.tertiary : 1)      // dimmed for a new filter, not the first load
+                    .animation(Motion.change, value: model.refreshing)
             }
             if model.settled, !model.refreshing, model.items.isEmpty {
-                Text("Nothing matches. Try removing a filter.")
-                    .font(.detailText).foregroundStyle(theme.secondaryText)
+                EmptyState("Nothing Matches", symbol: "line.3.horizontal.decrease.circle", message: "Try removing a filter.")
             }
+        }
+        // A to Z: letters down the side.
+        .letterIndex(byName ? model.items.map { (id: $0.id, name: $0.name ?? "") } : [],
+                     complete: !byName || model.total.map { model.items.count >= $0 } ?? false) { letter in
+            await load(through: letter)
         }
         .notesScrollActivity()
         .task(id: filter) {
@@ -402,7 +412,7 @@ struct CollectionPage: View {
         } message: {
             Text("Say it or type it.")
         }
-        .animation(.easeOut(duration: 0.2), value: filter)
+        .animation(Motion.change, value: filter)
     }
 
     /// Posters for films and shows, wide cards for episodes, covers for books and albums.
@@ -417,11 +427,28 @@ struct CollectionPage: View {
     }
 
     /// A card's place while loading.
-    private struct Placeholder: Identifiable { let id: Int }
 
     /// A line about what's here, under the title.
     private var lede: String? {
         CollectionWords.lede(title: spec.title, filter: filter, total: model.total, items: model.items, fixed: spec.items != nil)
+    }
+
+    private var byName: Bool { filter.sort == .name && filter.added == .any }
+
+    /// Pages on until `letter` is loaded, or the grid is past it, or there
+    /// are no more.
+    private func load(through letter: String) async {
+        guard spec.items == nil, let client = app.session?.client else { return }
+        let order = LetterIndex.letters
+        func reached() -> Bool {
+            guard let last = model.items.last?.name else { return false }
+            return order.firstIndex(of: LetterIndex.letter(last)) ?? 0 >= order.firstIndex(of: letter) ?? 0
+        }
+        while !reached(), model.total.map({ model.items.count < $0 }) ?? false {
+            let before = model.items.count
+            await model.loadMore(filter, client: client)
+            if model.items.count == before { return }
+        }
     }
 
     private func loadMore() {
@@ -491,9 +518,9 @@ struct FilterSentence: View {
                 .accessibilityIdentifier("filter.sort")
                 ForEach(filter.parts, id: \.self) { part in
                     Menu { partMenu(part) } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Space.s) {
                             Text(filter.text(part))
-                            Image(systemName: "xmark").font(.fineText.weight(.bold)).opacity(0.7)
+                            Image(systemName: "xmark").font(.fineText.weight(.bold)).opacity(Dim.secondary)
                         }
                     }
                     .tint(theme.accent)
@@ -526,10 +553,10 @@ struct FilterSentence: View {
     /// The TV: "Movies · unwatched · Filter · Sort" — pills that open a row
     /// of choices beneath.
     private var sentence: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            FlowLayout(spacing: 14) {
+        VStack(alignment: .leading, spacing: Space.l) {
+            FlowLayout(spacing: Space.l) {
                 Text(filter.libraryName)
-                    .font(.title3.weight(.semibold))
+                    .font(.sectionTitle)
                     .foregroundStyle(theme.secondaryText)
                     .frame(height: 64)
                 ForEach(filter.parts, id: \.self) { part in
@@ -616,7 +643,7 @@ struct FilterSentence: View {
         switch editing {
         case .add:
             if let part = CollectionFilter.Part(rawValue: String(choice.id.dropFirst(4))) {
-                withAnimation(.spring(duration: 0.3, bounce: 0.1)) { self.editing = .part(part) }   // now pick its value
+                withAnimation(Motion.change) { self.editing = .part(part) }   // now pick its value
             }
             return
         case .sort:
@@ -650,7 +677,7 @@ struct FilterSentence: View {
     }
 
     private func toggle(_ e: Editing) {
-        withAnimation(.spring(duration: 0.3, bounce: 0.1)) { editing = editing == e ? nil : e }
+        withAnimation(Motion.change) { editing = editing == e ? nil : e }
     }
 
     private func close(focusing target: Focus? = nil) {
@@ -660,7 +687,7 @@ struct FilterSentence: View {
         case .sort: .sort
         case nil: nil
         }
-        withAnimation(.spring(duration: 0.3, bounce: 0.1)) { editing = nil }
+        withAnimation(Motion.change) { editing = nil }
         let wanted = target ?? fallback
         Task {
             // The pill may only exist after this render (a part just added),
