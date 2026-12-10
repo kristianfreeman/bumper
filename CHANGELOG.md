@@ -7,29 +7,33 @@ TestFlight.
 
 ## 0.6.0
 
-- Home and the libraries are quicker and calmer: what you'd carry on with
-  (Queue, Continue Watching, Next Up) stays as rows, and everything else is
-  a Discover list — Because You Watched, what's new, genres, collections,
-  the decades, Highest Rated — a line each with three of its posters and a
-  line about it, opening the whole set as a grid. Many more ideas fit on a
-  screen, and the lines show at once on the next launch.
-- A library opens on All Movies (or All Shows), A to Z with its filters,
-  then its Discover lines. Music, audiobooks, search, downloads, playlists,
-  people and your profile are built the same way, on every device.
-- The spotlight and the background that changed colour with focus are
-  gone; nothing on a page you scroll draws a shadow or a blur.
-- Music: your Jellyfin music libraries get a tab, with albums, artists and
-  genres. Songs play back to back with no gap between them, so live albums
-  and mixes run straight through. Shuffle, Repeat, Play Next, Add to Queue,
-  Up Next and a sleep timer are all there. Music keeps playing while you
-  browse: on iPhone, iPad and Mac it sits above the tabs, and on Apple TV a
-  Now Playing button on the music pages takes you back to it.
-- Music downloads on iPhone, iPad and Mac: Download on an album (or
-  Download in any song's or album's menu) saves its songs on the device,
-  each marked with a small arrow. Saved songs play from the device, with
-  no connection, and lead the music library under Downloaded; they're also
-  on the Downloads page. Songs come down as they are (MP3, AAC, FLAC,
-  ALAC), and anything else as your server's AAC.
+Discover and Music. Home and the libraries are rebuilt around Discover, and your Jellyfin music plays in Bumper.
+
+Home and libraries
+- Home starts with Queue, Continue Watching and Next Up. Below them is Discover: Because You Watched, new films and shows, genres, collections, decades and Highest Rated, one line each with three posters. Tap a line to see all of it.
+- Discover shows straight away when you open the app, from your last visit, and updates as you look.
+- A library opens on its Continue Watching, then All Movies or All Shows (A to Z, with filters), then its own Discover lines.
+- Continue Watching uses posters, like Next Up.
+- Long A to Z lists have letters down the side. Tap one, or run a finger down them, to jump.
+- Pages show grey placeholders while they load, not a blank screen.
+- The spotlight and the background colour that followed focus are gone.
+
+Music
+- Each Jellyfin music library has albums, artists, genres and songs. On a phone they're lists, as in Apple Music.
+- Songs play back to back with no gap. There's Shuffle, Repeat, Play Next, Add to Queue, Up Next and a sleep timer.
+- Music keeps playing while you browse. On iPhone and iPad a bar above the tabs brings it back, on the Mac a bar at the bottom of the window, and on Apple TV the Now Playing button on the music pages.
+- Now Playing has the album's colour behind the cover. On a phone, pull it down to close it.
+- Artists have round pictures and their top songs. On a wide screen, songs run in two columns.
+- Downloads on iPhone, iPad and Mac: download an album or a song and it plays with no connection. Saved songs have a small arrow, and are under Downloaded and on the Downloads page.
+
+iPhone, iPad and Mac
+- On an iPhone your picture is a tab, in place of More. It holds your profile, Downloads, Settings, Switch User and the libraries that don't fit in the tab bar.
+- On an iPad or an open iPhone Duo, the tab bar holds every library and opens into a sidebar with you at the top. The tabs change as you fold or open the Duo.
+- On an open iPhone Duo, Now Playing puts the cover on one side of the fold and the controls on the other.
+- An audiobook's page fits a phone. Play used to be off the bottom.
+
+Speed
+- Pictures load for what's on screen first and stop for cards you've scrolled past, so opening an artist or a film mid-scroll no longer waits behind dozens of them.
 
 ## 0.5.0
 

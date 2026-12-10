@@ -20,6 +20,68 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-6-0">
+<h2 id="v0-6-0">0.6.0</h2>
+<p>Discover and Music. Home and the libraries are rebuilt around Discover, and your Jellyfin music plays in Bumper.</p>
+<h3>Home and libraries</h3>
+<ul>
+<li>Home starts with Queue, Continue Watching and Next Up. Below them is Discover: Because You Watched, new films and shows, genres, collections, decades and Highest Rated, one line each with three posters. Tap a line to see all of it.</li>
+<li>Discover shows straight away when you open the app, from your last visit, and updates as you look.</li>
+<li>A library opens on its Continue Watching, then All Movies or All Shows (A to Z, with filters), then its own Discover lines.</li>
+<li>Continue Watching uses posters, like Next Up.</li>
+<li>Long A to Z lists have letters down the side. Tap one, or run a finger down them, to jump.</li>
+<li>Pages show grey placeholders while they load, not a blank screen.</li>
+<li>The spotlight and the background colour that followed focus are gone.</li>
+</ul>
+<h3>Music</h3>
+<ul>
+<li>Each Jellyfin music library has albums, artists, genres and songs. On a phone they're lists, as in Apple Music.</li>
+<li>Songs play back to back with no gap. There's Shuffle, Repeat, Play Next, Add to Queue, Up Next and a sleep timer.</li>
+<li>Music keeps playing while you browse. On iPhone and iPad a bar above the tabs brings it back, on the Mac a bar at the bottom of the window, and on Apple TV the Now Playing button on the music pages.</li>
+<li>Now Playing has the album's colour behind the cover. On a phone, pull it down to close it.</li>
+<li>Artists have round pictures and their top songs. On a wide screen, songs run in two columns.</li>
+<li>Downloads on iPhone, iPad and Mac: download an album or a song and it plays with no connection. Saved songs have a small arrow, and are under Downloaded and on the Downloads page.</li>
+</ul>
+<h3>iPhone, iPad and Mac</h3>
+<ul>
+<li>On an iPhone your picture is a tab, in place of More. It holds your profile, Downloads, Settings, Switch User and the libraries that don't fit in the tab bar.</li>
+<li>On an iPad or an open iPhone Duo, the tab bar holds every library and opens into a sidebar with you at the top. The tabs change as you fold or open the Duo.</li>
+<li>On an open iPhone Duo, Now Playing puts the cover on one side of the fold and the controls on the other.</li>
+<li>An audiobook's page fits a phone. Play used to be off the bottom.</li>
+</ul>
+<h3>Speed</h3>
+<ul>
+<li>Pictures load for what's on screen first and stop for cards you've scrolled past, so opening an artist or a film mid-scroll no longer waits behind dozens of them.</li>
+</ul>
+</section>
+<section class="release" aria-labelledby="v0-5-0">
+<h2 id="v0-5-0">0.5.0</h2>
+<ul>
+<li>Fixed: some films and episodes couldn't be continued partway in, or scrubbed far — "It took too long to start." About one MKV in fifteen lists its index in an order VLC reads wrongly (often older rips); Bumper now puts it in order as it plays, without your server converting anything.</li>
+<li>Blu-ray and DVD disc images (.iso) play: your server reads the film out of the disc. A 4K disc image can take 15 seconds to start.</li>
+<li>A server that can't convert video (many NAS boxes): what Bumper would have asked it to convert now plays as it is after 12 seconds, instead of never starting — interlaced HEVC, Dolby Vision in MKV. With Disable Transcoding on, it plays that way at once.</li>
+<li>Rows on Home and in the libraries (New Movies, New Shows, a genre, the Queue) show the edge of the next card at the end, so it's plain there's more to the side.</li>
+<li>Genres, decades and collections are rows of posters, with a line under each title written from what's in it: "142 films, from Heat to Prisoners · mostly the 90s", "6 films, 1979 to 2017 · 2 you haven't seen".</li>
+<li>Every few rows, a spotlight: one film from the row below across the whole page — its picture, its title, a line of what it's about, and Play. Something you haven't seen, and never the same one twice.</li>
+<li>Apple TV: every card — posters, wide cards, cast, audiobook covers — zooms with its name as one when focused, in the same motion, instead of the name sliding down on its own.</li>
+<li>Themes no longer glow round a focused card (it read as a box round it): every theme lifts it the Apple TV's own way.</li>
+</ul>
+<ul>
+<li>Apple TV with AirPlay speakers: an episode that got ready ahead of Play no longer starts skipping with no sound.</li>
+<li>A show remembers your subtitles and audio: switch on English SDH, or off, or Japanese audio, and the next episode starts the same way.</li>
+</ul>
+<ul>
+<li>Fixed: after a pause or a skip, an episode could stop and never start again — most often with AirPlay speakers. Bumper took the wait for the stream to refill as the picture failing, and opened the episode again in a way that didn't start. Now it only does that when a file has never shown a frame, and if the player ever gets stuck it starts a fresh one from the same place.</li>
+<li>Finishing or leaving something updates where you are in it on Home, in the libraries and on the show's page straight away, and watching on another device (or in Jellyfin) updates them too.</li>
+</ul>
+<ul>
+<li>Settings → Help &amp; Support opens playbumper.com/support (on the Apple TV, the address to visit), and Source Code opens the code on GitHub.</li>
+</ul>
+<ul>
+<li>Fixed: a film could start again from the beginning partway through — after a long pause, or when Bumper switched how it decodes the picture or where the sound goes. It now carries on from where it was.</li>
+<li>Apple TV scrubbing, closer to Apple's own player: a swipe moves the playhead less, and the same for a quick flick as a slow one; circling a finger on the remote's ring moves it finely (a turn is about a minute); and after Select, clicks skip from the new place instead of starting another scrub.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-4-1">
 <h2 id="v0-4-1">0.4.1</h2>
 <ul>
