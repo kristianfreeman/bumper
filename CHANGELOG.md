@@ -5,7 +5,7 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
-## Unreleased
+## 0.6.0
 
 - Home and the libraries are quicker and calmer: what you'd carry on with
   (Queue, Continue Watching, Next Up) stays as rows, and everything else is
