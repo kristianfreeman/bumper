@@ -170,20 +170,32 @@ final class CompanionBridge {
             case .endOfItem: app.sleepTimer.set(.endOfItem)
             }
         case .search(let words):
-            var q = ItemQuery(includeItemTypes: [.movie, .series], limit: 24)
-            q.searchTerm = words
-            let items = (try? await client.items(q).items) ?? []
+            let local = app.searchIndex.snapshot.search(words, limitPerKind: 24).filter { $0.kind == .movie || $0.kind == .series }
+            let items: [BaseItem]
+            if !local.isEmpty {
+                items = Array(local.prefix(24))
+            } else {
+                var q = ItemQuery(includeItemTypes: [.movie, .series], limit: 24)
+                q.searchTerm = words
+                items = SearchMatcher.rank((try? await client.items(q).items) ?? [], for: words)
+            }
             connection.send(.results(query: words, items: items.map { Self.item($0, client: client) }, understood: nil))
         case .ask(let words):
             var filter = CollectionFilter(base: ItemQuery(includeItemTypes: [.movie, .series], limit: 24), libraryName: "Everything")
             var changed: [CollectionFilter.Part] = []
-            switch await app.search.understand(words, in: filter) {
+            let snapshot = app.searchIndex.snapshot
+            switch await app.search.understand(words, in: filter, genres: snapshot.genres) {
             case .filter(let next, let parts, _): filter = next; changed = parts
             case .title(let term): filter.searchTerm = term
             }
-            var q = filter.query
-            q.limit = 60
-            let items = ((try? await client.items(q).items) ?? []).filter { filter.matches($0) }.prefix(24)
+            let items: [BaseItem]
+            if !snapshot.isEmpty {
+                items = Array(snapshot.filter(filter, limit: 24, playedNow: app.playedNow))
+            } else {
+                var q = filter.query
+                q.limit = 60
+                items = Array(((try? await client.items(q).items) ?? []).filter { filter.matches($0) }.prefix(24))
+            }
             let understood = changed.isEmpty ? nil : changed.map(filter.text).joined(separator: ", ")
             connection.send(.results(query: words, items: items.map { Self.item($0, client: client) }, understood: understood))
         }

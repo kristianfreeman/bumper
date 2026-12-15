@@ -1,7 +1,7 @@
 {
   "name": "bumper-search",
   "private": true,
-  "description": "Bumper's search interpreter: words in, a typed Jellyfin filter out (Jev on a cache miss, Workers KV after).",
+  "description": "Bumper's search interpreter & subtitle ranker: Clef 2.0 on Cloudflare Workers AI with KV cache.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

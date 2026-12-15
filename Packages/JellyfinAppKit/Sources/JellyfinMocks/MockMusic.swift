@@ -127,6 +127,9 @@ public enum MockMusic {
         let filters = q["filters"] ?? ""
         if filters.contains("IsPlayed") { out = out.filter(\.isPlayed) }
         if filters.contains("IsFavorite") { out = out.filter(\.isFavorite) }
+        if let term = q["searchterm"]?.lowercased(), !term.isEmpty {
+            out = out.filter { ($0.name ?? "").lowercased().contains(term) || ($0.albumArtist ?? "").lowercased().contains(term) }
+        }
         let sort = q["sortby"] ?? ""
         if sort.hasPrefix("DateCreated") { out.sort { ($0.dateCreated ?? .distantPast) > ($1.dateCreated ?? .distantPast) } }
         else if sort.hasPrefix("Random") { out.reverse() }

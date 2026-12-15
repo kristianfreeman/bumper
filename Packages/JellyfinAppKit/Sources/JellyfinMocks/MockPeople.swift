@@ -85,6 +85,24 @@ enum MockPeople {
         people(for: itemId).contains { ids.contains($0.id) && (types.isEmpty || types.contains($0.type ?? "")) }
     }
 
+    /// All people whose name contains `term` (for `/Persons?searchTerm=…`).
+    static func search(_ term: String) -> [BaseItem] {
+        let q = term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pools: [(Character, Int)] = [("a", actors), ("d", directors), ("w", writers), ("c", composers)]
+        var out: [BaseItem] = []
+        for (role, count) in pools {
+            for n in 0..<count {
+                let w = Who(role: role, n: n)
+                if q.isEmpty || w.name.lowercased().contains(q) {
+                    var p = BaseItem(id: w.id, name: w.name, kind: .person)
+                    if hasPhoto(w) { p.imageTags = ["Primary": "pp-\(w.id)"] }
+                    out.append(p)
+                }
+            }
+        }
+        return out
+    }
+
     /// A person's own item (`/Items/person-…`): photo, bio, birth and birthplace.
     static func person(id: String) -> BaseItem? {
         guard let who = who(id) else { return nil }

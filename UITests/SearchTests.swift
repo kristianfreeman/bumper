@@ -18,6 +18,19 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(understood.label.localizedCaseInsensitiveContains("comedy"), "got: \(understood.label)")
     }
 
+    func testFuzzyLocalSearchFindsMisspelledTitle() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-mock", "-reset", "-route", "search", "-searchQuery", "crimsn", "-searchEndpoint", "http://localhost:9/v1/interpret"]
+        app.launch()
+        let movies = app.descendants(matching: .any).matching(identifier: "search.section.movies").firstMatch
+        XCTAssertTrue(movies.exists(within: 8), "fuzzy local search did not find Crimson movies for “crimsn”")
+        if let dir = ProcessInfo.processInfo.environment["SHOTS_DIR"] {
+            XCUIRemote.shared.press(.right)
+            Thread.sleep(forTimeInterval: 1.5)
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(dir)/search-tv-fuzzy.png"))
+        }
+    }
+
     private func search(_ words: String, extra: [String]) -> XCUIElement {
         let app = XCUIApplication()
         // Typed for it (the tvOS search keyboard doesn't take synthesized typing).

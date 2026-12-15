@@ -31,6 +31,8 @@ public enum ItemField: String, Sendable, Codable {
     public static let detail: [ItemField] = [.overview, .genres, .people, .studios, .mediaSources, .mediaStreams, .chapters, .trickplay, .taglines, .childCount, .remoteTrailers, .originalTitle, .providerIds]
     /// A person's page: their bio, and where they were born.
     public static let person: [ItemField] = [.overview, .productionLocations]
+    /// Lightweight fields for the on-device search index (title matching + local smart filters).
+    public static let searchIndex: [ItemField] = [.primaryImageAspectRatio, .originalTitle, .genres, .dateCreated]
 }
 
 public enum ItemSortOrder: String, Sendable, Codable { case ascending = "Ascending", descending = "Descending" }
@@ -268,6 +270,61 @@ extension JellyfinClient {
         ]))
     }
 
+    /// One page of top-level catalog items for the on-device search index.
+    /// Minimal fields and no total count keep the server query fast.
+    public func catalogIndexPage(includeItemTypes: [ItemKind], parentId: String? = nil, startIndex: Int = 0, limit: Int = 1000) async throws -> ItemsPage {
+        var q = ItemQuery(parentId: parentId, includeItemTypes: includeItemTypes, sortBy: ["SortName"], sortOrder: .ascending, limit: limit)
+        q.startIndex = startIndex
+        q.fields = ItemField.searchIndex
+        q.imageTypes = [.primary, .thumb]
+        q.enableTotalRecordCount = false
+        return try await items(q)
+    }
+
+    /// Top-level titles matching `term` (no episodes — fast on large servers).
+    public func searchTitles(_ term: String, limit: Int = 24) async throws -> [BaseItem] {
+        let titles: [ItemKind] = [.movie, .series, .playlist, .boxSet, .video]
+        var q = ItemQuery(includeItemTypes: titles, limit: limit * titles.count)
+        q.searchTerm = term
+        q.sortBy = []
+        q.enableTotalRecordCount = false
+        let found = try await items(q).items
+        return Array(titles.flatMap { kind in Self.bestFirst(found.filter { $0.kind == kind }, for: term).prefix(limit) })
+    }
+
+    /// Episodes matching `term`, queried separately so large episode tables
+    /// never crowd out or slow down films and shows.
+    public func searchEpisodes(_ term: String, limit: Int = 24) async throws -> [BaseItem] {
+        var q = ItemQuery(includeItemTypes: [.episode], limit: limit)
+        q.searchTerm = term
+        q.sortBy = []
+        q.enableTotalRecordCount = false
+        return Self.bestFirst(try await items(q).items, for: term)
+    }
+
+    /// Songs matching `term` (for music libraries).
+    public func searchSongs(_ term: String, limit: Int = 24) async throws -> [BaseItem] {
+        var q = ItemQuery(includeItemTypes: [.audio], limit: limit)
+        q.searchTerm = term
+        q.sortBy = []
+        q.imageTypes = [.primary]
+        q.enableTotalRecordCount = false
+        return Self.bestFirst(try await items(q).items, for: term)
+    }
+
+    /// People (actors, directors, writers, composers) matching `term`.
+    public func searchPeople(_ term: String, limit: Int = 12) async throws -> [BaseItem] {
+        let page: ItemsPage = try await send(Request(.get, "/Persons", query: [
+            .init(name: "userId", value: userId),
+            .init(name: "searchTerm", value: term),
+            .init(name: "limit", value: String(limit)),
+            .init(name: "enableImageTypes", value: "Primary"),
+            .init(name: "imageTypeLimit", value: "1"),
+            .init(name: "enableTotalRecordCount", value: "false"),
+        ]))
+        return Self.bestFirst(page.items, for: term)
+    }
+
     /// Titles matching `term`: films, shows, playlists, collections and
     /// videos, then episodes (on the page in that order), the best-matching
     /// name first within each kind. Two requests, one after the other:
@@ -278,25 +335,22 @@ extension JellyfinClient {
     /// then one result, then fifteen again; asked one at a time, the film
     /// every time). One failing leaves the other; both failing throws.
     public func search(_ term: String, limit: Int = 24) async throws -> ItemsPage {
-        let titles: [ItemKind] = [.movie, .series, .playlist, .boxSet, .video]
         var failure: (any Error)?
-        func ask(_ kinds: [ItemKind], limit: Int) async -> [BaseItem] {
-            var q = ItemQuery(includeItemTypes: kinds, limit: limit)
-            q.searchTerm = term
-            q.sortBy = []
-            q.enableTotalRecordCount = false
-            do { return try await self.items(q).items } catch {
-                failure = failure ?? error
-                TraceFile.write("search", "“\(term)” \(kinds.map(\.rawValue).joined(separator: ",")) failed: \(error)")
-                return []
-            }
+        let found: [BaseItem]
+        do { found = try await searchTitles(term, limit: limit) } catch {
+            failure = error
+            TraceFile.write("search", "“\(term)” titles failed: \(error)")
+            found = []
         }
-        let found = await ask(titles, limit: limit * titles.count)
-        let episodes = await ask([.episode], limit: limit)
+        let episodes: [BaseItem]
+        do { episodes = try await searchEpisodes(term, limit: limit) } catch {
+            failure = failure ?? error
+            TraceFile.write("search", "“\(term)” episodes failed: \(error)")
+            episodes = []
+        }
         if let failure, found.isEmpty, episodes.isEmpty { throw failure }
-        let ordered = titles.flatMap { kind in Self.bestFirst(found.filter { $0.kind == kind }, for: term).prefix(limit) }
-            + Self.bestFirst(episodes, for: term)
-        return ItemsPage(items: Array(ordered), totalRecordCount: ordered.count)
+        let ordered = found + episodes
+        return ItemsPage(items: ordered, totalRecordCount: ordered.count)
     }
 
     /// The name that is the term ("Simpsons" → "The Simpsons"), then names

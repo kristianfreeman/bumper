@@ -1,18 +1,16 @@
 import { normalize } from "./normalize";
-import { ask, stubAnswers, toIntent } from "./jev";
+import { decide, isReady, isStub, questions, stubAnswers, toIntent, type DecisionEnv } from "./decision";
 import type { Intent, Response } from "./intent";
 import { LIMITS, rankRequest, type Candidate, type FileInfo, type SubtitleEnv } from "./subtitles";
 
-export interface Env extends SubtitleEnv {
+export interface Env extends DecisionEnv, SubtitleEnv {
   INTENTS: KVNamespace;
   SEARCH_ENABLED?: string;
-  JEV_MODE?: string;
-  TYPESAFE_API_KEY?: string;
   CLIENT_TOKEN?: string;
 }
 
-const CACHE_VERSION = "i1";
-const TTL = 60 * 60 * 24 * 90;            // 90 days: the questions don't change often
+const CACHE_VERSION = "i2";
+const TTL = 60 * 60 * 24 * 90; // 90 days: the questions don't change often
 
 /// POST /v1/interpret {"query": "a funny 80s comedy"} → Response (a filter,
 /// or "search for this title"). HEAD /v1/interpret → 204 when enabled
@@ -26,8 +24,8 @@ export default {
     }
     if (url.pathname.startsWith("/v1/subtitles/")) return subtitles(url.pathname, request, env);
     if (url.pathname !== "/v1/interpret") return new globalThis.Response("Not found", { status: 404 });
-    // Up only when it can answer: stub mode, or a Jev key to ask with.
-    const ready = env.JEV_MODE === "stub" || !!env.TYPESAFE_API_KEY;
+
+    const ready = isReady(env);
     if (request.method === "HEAD") return new globalThis.Response(null, { status: ready ? 204 : 503 });
     if (request.method !== "POST") return new globalThis.Response(null, { status: 405 });
 
@@ -43,16 +41,17 @@ export default {
     let intent: Intent;
     let source: Response["source"];
     try {
-      if (env.JEV_MODE === "stub") {
-        intent = toIntent(stubAnswers(tokens));
+      if (isStub(env)) {
+        intent = toIntent(stubAnswers(tokens), query);
         source = "stub";
       } else {
-        if (!env.TYPESAFE_API_KEY) return new globalThis.Response(null, { status: 503 });
-        intent = toIntent(await ask(query, env.TYPESAFE_API_KEY));
-        source = "jev";
+        if (!ready) return new globalThis.Response(null, { status: 503 });
+        const result = await decide(query, questions(), env);
+        intent = toIntent(result.answers, query);
+        source = result.source;
       }
     } catch {
-      return new globalThis.Response(null, { status: 502 });         // the app falls back
+      return new globalThis.Response(null, { status: 502 }); // the app falls back
     }
     await env.INTENTS.put(cacheKey, JSON.stringify(intent), { expirationTtl: TTL });
     return json({ ...intent, key, source, query } satisfies Response);
@@ -60,12 +59,11 @@ export default {
 };
 
 /// POST /v1/subtitles/rank {"file": FileInfo, "candidates": [Candidate]} →
-/// {"results": [{id, confidence, reasons}], "source"}. HEAD: 204 when Jev
-/// can answer (or in stub mode). Only this one fixed question, with capped
-/// sizes: the Jev key isn't useful for anything else through here.
+/// {"results": [{id, confidence, reasons}], "source"}. HEAD: 204 when Clef 2.0
+/// or Jev can answer (or in stub mode).
 async function subtitles(path: string, request: Request, env: Env): Promise<globalThis.Response> {
   if (path !== "/v1/subtitles/rank") return new globalThis.Response("Not found", { status: 404 });
-  const ready = env.JEV_MODE === "stub" || !!env.TYPESAFE_API_KEY;
+  const ready = isReady(env);
   if (request.method === "HEAD") return new globalThis.Response(null, { status: ready ? 204 : 503 });
   if (request.method !== "POST") return new globalThis.Response(null, { status: 405 });
   const body = (await request.json().catch(() => ({}))) as { file?: FileInfo; candidates?: Candidate[] };
@@ -74,7 +72,17 @@ async function subtitles(path: string, request: Request, env: Env): Promise<glob
   }
   if (body.candidates.length > LIMITS.candidates * 2) return json({ error: "too many candidates" }, 413);
   try {
-    return json(await rankRequest({ ...body.file, title: body.file.title.slice(0, LIMITS.text), fileName: body.file.fileName?.slice(0, LIMITS.text) }, body.candidates, env));
+    return json(
+      await rankRequest(
+        {
+          ...body.file,
+          title: body.file.title.slice(0, LIMITS.text),
+          fileName: body.file.fileName?.slice(0, LIMITS.text),
+        },
+        body.candidates,
+        env,
+      ),
+    );
   } catch (error) {
     return json({ error: String(error) }, 502);
   }

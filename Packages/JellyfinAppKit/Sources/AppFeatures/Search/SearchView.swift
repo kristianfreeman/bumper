@@ -4,15 +4,21 @@ import Instrumentation
 import JellyfinAPI
 import SwiftUI
 
-/// One search for everything: titles that match what you typed, and — when
-/// it describes something ("funny 80s films I haven't seen") — the library
-/// filtered to it, above them, with a way into the full collection.
+/// One search for everything: instant, typo-tolerant matches from the on-device
+/// catalog index as you type, supplemented in parallel by server results
+/// (people, episodes, songs) and — when you describe what you're in the mood
+/// for ("funny 80s films I haven't seen") — the library filtered to it above
+/// them, with a way into the full collection.
 struct SearchView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
     @Environment(\.theme) private var theme
     @State private var query = ""
-    @State private var results: [BaseItem] = []
+    @State private var localResults: [BaseItem] = []
+    @State private var serverTitles: [BaseItem] = []
+    @State private var people: [BaseItem] = []
+    @State private var episodes: [BaseItem] = []
+    @State private var songs: [BaseItem] = []
     @State private var searching = false
     @State private var understood: Understood?
 
@@ -23,15 +29,30 @@ struct SearchView: View {
         let fromService: Bool
     }
 
+    private var mergedTitles: [BaseItem] {
+        guard !serverTitles.isEmpty else { return localResults }
+        guard !localResults.isEmpty else { return serverTitles }
+        var seen = Set(localResults.map(\.id))
+        var out = localResults
+        for item in serverTitles where seen.insert(item.id).inserted { out.append(item) }
+        return out
+    }
+
     private var grouped: [(String, [BaseItem], CardKind)] {
-        [
-            // Films and shows first; episodes (a show's name matches dozens) last.
-            ("Movies", results.filter { $0.kind == .movie }, .poster),
-            ("Shows", results.filter { $0.kind == .series }, .poster),
-            ("Playlists", results.filter { $0.kind == .playlist }, .poster),
-            ("Collections", results.filter { $0.kind == .boxSet }, .poster),
-            ("Videos", results.filter { $0.kind == .video }, .wide),
-            ("Episodes", results.filter { $0.kind == .episode }, .wide),
+        let titles = mergedTitles
+        return [
+            // Films, shows and people first; music & books next; episodes (many per show) last.
+            ("Movies", titles.filter { $0.kind == .movie }, .poster),
+            ("Shows", titles.filter { $0.kind == .series }, .poster),
+            ("People", people, .portrait),
+            ("Collections", titles.filter { $0.kind == .boxSet }, .poster),
+            ("Playlists", titles.filter { $0.kind == .playlist }, .poster),
+            ("Artists", titles.filter { $0.kind == .musicArtist }, .portrait),
+            ("Albums", titles.filter { $0.kind == .musicAlbum }, .square),
+            ("Audiobooks", titles.filter { $0.kind == .audioBook }, .square),
+            ("Songs", songs, .square),
+            ("Videos", titles.filter { $0.kind == .video }, .wide),
+            ("Episodes", episodes, .wide),
         ].filter { !$0.1.isEmpty }
     }
 
@@ -41,77 +62,171 @@ struct SearchView: View {
                 UnderstoodSection(understood: understood)
             }
             ForEach(grouped, id: \.0) { title, items, kind in
-                PageSection(title) {
+                PageSection(title, identifier: "search.section.\(title.lowercased())") {
                     CardRow(kind, items) { item, width in card(item, kind: kind, width: width) }
                 }
             }
-            if !query.isEmpty && results.isEmpty && understood == nil {
+            if !term.isEmpty && grouped.isEmpty && understood == nil {
                 Group {
                     if searching {
                         WaitingCards(.poster, count: 6, row: true)
                             .accessibilityIdentifier("search.loading")
                     } else {
-                        EmptyState("No Results", symbol: "magnifyingglass", message: "Nothing matches “\(query)”. Check the spelling, or try a title, a person or a genre.")
+                        EmptyState("No Results", symbol: "magnifyingglass", message: "Nothing matches “\(term)”. Check the spelling, or try a title, a person or a genre.")
                     }
                 }
             }
         }
         .onAppear {
             // Tests: `-searchQuery <words>` types for you.
-            let args = ProcessInfo.processInfo.arguments
-            if query.isEmpty, let i = args.firstIndex(of: "-searchQuery"), i + 1 < args.count { query = args[i + 1] }
+            if query.isEmpty, let initial = app.options.searchQuery { query = initial }
+            runLocalSearch(for: term)
         }
-        .searchable(text: $query, prompt: "Titles, or what you're in the mood for")
+        .task {
+            // Pre-warm the smart-search health check and ensure the local
+            // catalog index is hydrated and up to date in the background.
+            async let warm: Void = app.search.warmUp()
+            async let index: Void = app.refreshSearchIndex()
+            _ = await (warm, index)
+            if !term.isEmpty { runLocalSearch(for: term) }
+        }
+        .onChange(of: query) { _, _ in
+            let current = term
+            if understood?.words != current { understood = nil }
+            runLocalSearch(for: current)
+        }
         .task(id: query) {
-            // Debounce keystrokes; the task is cancelled by the next one.
-            let term = term
-            guard term.count >= 2, let client = app.session?.client else { results = []; understood = nil; return }
-            try? await Task.sleep(for: .milliseconds(220))
-            guard !Task.isCancelled else { return }
+            let current = term
+            guard !current.isEmpty, let client = app.session?.client else {
+                clearAll()
+                return
+            }
+            // Instant 0 ms local match on every keystroke.
+            runLocalSearch(for: current)
+            // Single-character queries ("M", "9", "X") stay strictly local so
+            // Jellyfin never runs a full-table scan for a 1-letter LIKE query.
+            guard current.count >= 2 else {
+                searching = false
+                return
+            }
             searching = true
             defer { searching = false }
-            do {
-                let page = try await client.search(term)
-                guard !Task.isCancelled else { return }
-                results = page.items
-                // What each kind found, and its first few: "21" finding only episodes was this line's question.
-                let kinds: [ItemKind] = [.movie, .series, .playlist, .boxSet, .video, .episode]
-                TraceFile.write("search", "“\(term)”: " + kinds.map { kind in
-                    let found = page.items.filter { $0.kind == kind }
-                    return "\(kind.rawValue) \(found.count)" + (found.isEmpty ? "" : " (\(found.prefix(3).compactMap(\.name).joined(separator: ", ")))")
-                }.joined(separator: " · "))
-            } catch {
-                TraceFile.write("search", "“\(term)”: failed (\(error.localizedDescription))")
-            }
-            // Reading the words waits for a pause in typing (each new set of words is a lookup).
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
-            await understand(term, client: client)
+
+            // Server supplement and smart-search intent run in parallel — slow
+            // episode scans never delay movies, shows, people or smart filters.
+            async let supplement: Void = debouncedSupplement(current, client: client)
+            async let smart: Void = debouncedUnderstand(current, client: client)
+            _ = await (supplement, smart)
         }
+        .searchable(text: $query, prompt: "Titles, people, or what you're in the mood for")
     }
 
     private var term: String { query.trimmingCharacters(in: .whitespaces) }
 
-    private func understand(_ term: String, client: JellyfinClient) async {
+    private func clearAll() {
+        localResults = []
+        serverTitles = []
+        people = []
+        episodes = []
+        songs = []
+        understood = nil
+        searching = false
+    }
+
+    /// Synchronous (< 1 ms) local index lookup. Also filters already-loaded
+    /// server sections locally so typing never flashes stale rows.
+    private func runLocalSearch(for current: String) {
+        guard !current.isEmpty else {
+            clearAll()
+            return
+        }
+        localResults = app.searchIndex.snapshot.search(current)
+        if !serverTitles.isEmpty { serverTitles = serverTitles.filter { SearchMatcher.score($0, for: current) > 0 } }
+        if !people.isEmpty { people = people.filter { SearchMatcher.score($0, for: current) > 0 } }
+        if !episodes.isEmpty { episodes = episodes.filter { SearchMatcher.score($0, for: current) > 0 } }
+        if !songs.isEmpty { songs = songs.filter { SearchMatcher.score($0, for: current) > 0 } }
+    }
+
+    private func debouncedSupplement(_ current: String, client: JellyfinClient) async {
+        try? await Task.sleep(for: .milliseconds(140))
+        guard !Task.isCancelled else { return }
+        await supplementFromServer(current, client: client)
+    }
+
+    private func debouncedUnderstand(_ current: String, client: JellyfinClient) async {
+        guard current.count >= 3 else { return }
+        try? await Task.sleep(for: .milliseconds(220))
+        guard !Task.isCancelled else { return }
+        await understand(current, client: client)
+    }
+
+    /// Queries server-only kinds sequentially (respecting Jellyfin's concurrency
+    /// quirk) and publishes each kind as soon as it arrives.
+    private func supplementFromServer(_ current: String, client: JellyfinClient) async {
+        // Cold start (before the index finished loading) or no local match
+        // (e.g. a title just added to the server): ask the server for titles too.
+        if app.searchIndex.snapshot.isEmpty || localResults.isEmpty {
+            if let found = try? await client.searchTitles(current), !Task.isCancelled {
+                serverTitles = SearchMatcher.rank(found, for: current)
+            }
+        }
+        guard !Task.isCancelled else { return }
+
+        if let foundPeople = try? await client.searchPeople(current, limit: 12), !Task.isCancelled {
+            people = SearchMatcher.rank(foundPeople, for: current)
+        }
+        guard !Task.isCancelled else { return }
+
+        if let foundEpisodes = try? await client.searchEpisodes(current, limit: 24), !Task.isCancelled {
+            episodes = SearchMatcher.rank(foundEpisodes, for: current)
+        }
+        guard !Task.isCancelled else { return }
+
+        let hasMusic = app.libraries.contains { $0.collectionType == "music" }
+            || app.searchIndex.snapshot.entries.contains { $0.item.kind == .musicAlbum || $0.item.kind == .musicArtist }
+        if hasMusic, let foundSongs = try? await client.searchSongs(current, limit: 24), !Task.isCancelled {
+            songs = SearchMatcher.rank(foundSongs, for: current)
+        }
+
+        TraceFile.write("search", "“\(current)”: local \(localResults.count) · people \(people.count) · episodes \(episodes.count) · songs \(songs.count)")
+    }
+
+    private func understand(_ current: String, client: JellyfinClient) async {
+        let snapshot = app.searchIndex.snapshot
         let everything = CollectionFilter(base: ItemQuery(includeItemTypes: [.movie, .series]), libraryName: "Everything")
-        guard case .filter(let filter, _, let fromService) = await app.search.understand(term, in: everything), !Task.isCancelled else {
+        guard case .filter(let filter, _, let fromService) = await app.search.understand(current, in: everything, genres: snapshot.genres),
+              !Task.isCancelled else {
             understood = nil
             return
         }
-        var q = filter.query
-        q.limit = 40
-        let items = ((try? await client.items(q).items) ?? []).filter { filter.matches($0) }
+        let items: [BaseItem]
+        if !snapshot.isEmpty {
+            items = snapshot.filter(filter, limit: 40, playedNow: app.playedNow)
+        } else {
+            var q = filter.query
+            q.limit = 40
+            items = ((try? await client.items(q).items) ?? []).filter { filter.matches($0) }
+        }
         guard !Task.isCancelled else { return }
-        TraceFile.write("search", "“\(term)” → \(filter.sentence) (\(items.count))")
-        understood = Understood(words: term, filter: filter, items: Array(items.prefix(8)), fromService: fromService)
+        TraceFile.write("search", "“\(current)” → \(filter.sentence) (\(items.count))")
+        understood = Understood(words: current, filter: filter, items: Array(items.prefix(8)), fromService: fromService)
     }
 
     @ViewBuilder
     private func card(_ item: BaseItem, kind: CardKind, width: CGFloat) -> some View {
-        if kind == .wide {
+        switch kind {
+        case .wide:
             LandscapeCard(item, width: width, kind: .still) { app.select(item, navigate: navigate) }
                 .contextMenu { ItemContextMenu(item: item) }
-        } else {
+        case .square:
+            SquareCard(item, subtitle: item.albumArtist ?? item.artists?.first, progress: item.kind == .audioBook ? item.progress : nil, width: width) {
+                app.select(item, navigate: navigate)
+            }
+        case .portrait:
+            PersonCard(Person(id: item.id, name: item.name, role: nil, primaryImageTag: item.imageTags?["Primary"])) {
+                app.select(item, navigate: navigate)
+            }
+        case .poster:
             PosterCard(item, width: width) { app.select(item, navigate: navigate) }
                 .contextMenu { ItemContextMenu(item: item) }
         }

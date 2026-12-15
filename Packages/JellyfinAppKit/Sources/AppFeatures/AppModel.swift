@@ -87,6 +87,10 @@ nonisolated struct LaunchOptions: Sendable {
     var benchmark = false
     /// Deep link for tests: `item:<id>`, `person:<id>` or `grid:<libraryId>`.
     var route: String?
+    /// `-searchQuery <words>`: pre-fills Search (UI and in-process tests).
+    var searchQuery: String?
+    /// Raw arguments used to build these options (for `-searchEndpoint`, etc.).
+    var arguments: [String] = []
     /// Serve the mock over a real loopback socket (needed for AVPlayer).
     var mockHTTP = false
     /// `-mockPort <n>`: that socket's port; 0 is any free one (UI tests
@@ -119,6 +123,7 @@ nonisolated struct LaunchOptions: Sendable {
     var memoryGuardMB: Int?
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
+        self.arguments = arguments
         mock = arguments.contains("-mock")
         Silence.on = (mock && !arguments.contains("-sound")) || arguments.contains("-silent")   // -silent: a real server, no sound (diagnosis runs)
         // `-quickTimers` (UI tests): the app's deliberate waits at a fifth.
@@ -133,6 +138,7 @@ nonisolated struct LaunchOptions: Sendable {
         if let i = arguments.firstIndex(of: "-simulateModel"), i + 1 < arguments.count { simulateModel = arguments[i + 1] }
         if let i = arguments.firstIndex(of: "-simulateModeSwitch"), i + 1 < arguments.count { simulateModeSwitchMs = Int(arguments[i + 1]) }
         if let i = arguments.firstIndex(of: "-route"), i + 1 < arguments.count { route = arguments[i + 1] }
+        if let i = arguments.firstIndex(of: "-searchQuery"), i + 1 < arguments.count { searchQuery = arguments[i + 1] }
         if let i = arguments.firstIndex(of: "-mockLatency"), i + 1 < arguments.count { mockLatencyMs = Int(arguments[i + 1]) }
         if let i = arguments.firstIndex(of: "-mockMedia"), i + 1 < arguments.count { mockMedia = arguments[i + 1] }
         if let i = arguments.firstIndex(of: "-mockMediaURL"), i + 1 < arguments.count { mockMediaURL = URL(string: arguments[i + 1]) }
@@ -251,9 +257,11 @@ final class AppModel {
     /// The server's libraries, most used first (set as the sidebar loads them).
     var libraries: [BaseItem] = []
     /// Words → filters (services/search, falling back to the device's own reading).
-    let search = SmartSearch.configured()
-    /// Judges which subtitle the server found fits (Jev on the search service, else on the device).
-    let subtitleRanker = SubtitleRanker.configured()
+    let search: SmartSearch
+    /// On-device catalog index for instant, typo-tolerant search across all libraries.
+    let searchIndex = SearchIndex()
+    /// Judges which subtitle the server found fits (Clef 2 on the search service, else on the device).
+    let subtitleRanker: SubtitleRanker
     /// The queue (per account).
     let queue = QueueStore()
     /// What's focused anywhere in the app, and what's playing (the companion shows both).
@@ -317,6 +325,8 @@ final class AppModel {
     init(options: LaunchOptions = LaunchOptions(), standIns: StandIns? = nil) {
         self.options = options
         self.standIns = standIns
+        self.search = SmartSearch.configured(arguments: options.arguments)
+        self.subtitleRanker = SubtitleRanker.configured(arguments: options.arguments)
         let built = (Bundle.main.executableURL.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date })
             .map { $0.formatted(.iso8601) } ?? "?"
         MainThreadWatch.start()
@@ -501,8 +511,24 @@ final class AppModel {
     }
 
     private func sessionChanged() {
-        guard let session else { return }
+        guard let session else {
+            Task { await searchIndex.clear() }
+            return
+        }
         downloads?.use(session.client, for: session.account.id)
+        let downloaded = downloadedSearchItems()
+        let accountId = session.id
+        Task { await searchIndex.attach(accountId: accountId, downloads: downloaded) }
+    }
+
+    func downloadedSearchItems() -> [BaseItem] {
+        downloads?.records.values.filter(\.isDone).map(\.item) ?? []
+    }
+
+    /// Hydrates and refreshes the on-device search index for the active session.
+    func refreshSearchIndex(force: Bool = false) async {
+        guard let session else { return }
+        await searchIndex.refresh(client: session.client, accountId: session.id, libraries: libraries, downloads: downloadedSearchItems(), force: force)
     }
 
     /// Signing in from iCloud: who, while it happens (the first screen says so).
@@ -581,7 +607,7 @@ final class AppModel {
         Task { try? await client.logout() }
         accounts.signOut(session.account.id)
         self.session = nil
-        Task { await ContentCache.shared.removeAll() }
+        Task { await ContentCache.shared.removeAll(); await searchIndex.clear() }
     }
 
     /// Cycles to the next saved account (the profile menu's Switch User).
@@ -824,6 +850,7 @@ final class AppModel {
         Task { await syncContinueWatching() }
         if let outbox, let client = session?.client { Task { await outbox.deliver(with: client) } }
         Task { await refreshProfile() }
+        Task { await refreshSearchIndex() }
     }
 
     /// The account's name and picture as the server has them now (it was

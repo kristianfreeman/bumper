@@ -112,6 +112,15 @@ struct MockServerTests {
         }
     }
 
+    @Test func searchPeopleFindsCastAndCrew() async throws {
+        let film = try await client.item(id: "movie-0001")
+        let person = try #require(film.people?.first)
+        let name = try #require(person.name)
+        let found = try await client.searchPeople(name, limit: 12)
+        #expect(found.first?.id == person.id)
+        #expect(found.first?.kind == .person)
+    }
+
     @Test func homeEndpoints() async throws {
         async let views = client.userViews()
         async let resume = client.resumeItems()

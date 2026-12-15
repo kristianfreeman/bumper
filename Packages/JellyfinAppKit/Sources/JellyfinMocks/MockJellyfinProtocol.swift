@@ -150,6 +150,8 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
             return page(MockMusic.items(q)!)
         case (_, "/Artists/AlbumArtists"):
             return page(MockMusic.isConfigured ? MockMusic.artists : [])
+        case (_, "/Persons"):
+            return page(MockPeople.search(q["searchterm"] ?? ""))
         case (_, "/Genres") where q["parentid"] == MockMusic.viewId:
             return page(MockMusic.genres.map { BaseItem(id: "genre-\($0)", name: $0, kind: .folder) })
         case (_, "/Items") where q["parentid"] == MockMedia.viewId:

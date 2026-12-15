@@ -499,6 +499,7 @@ struct MainTabView: View {
         apply(fresh) { withAudiobooks.contains($0.id) }
         await ContentCache.shared.store(fresh, for: key)
         await countLibraries(fresh)
+        Task { await app.refreshSearchIndex() }
     }
 
     /// What each library holds, for Settings → Libraries ("612 films").

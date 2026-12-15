@@ -394,6 +394,8 @@ extension AppModel {
         if audiobooks[item.id] != nil { navigate(.audiobook(item.id)); return }
         switch item.kind {
         case .musicAlbum, .musicArtist, .audio: openMusic(item, navigate: navigate)
+        case .audioBook: navigate(.audiobook(item.id))
+        case .person: navigate(.person(Person(id: item.id, name: item.name, primaryImageTag: item.imageTags?["Primary"])))
         default: if item.playsOnSelect { play(item) } else { navigate(.item(item)) }
         }
     }

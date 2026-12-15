@@ -34,11 +34,14 @@ struct SmartSearchTests {
 
     @Test func theServiceReadingBecomesTheFilter() async {
         StubService.status = 204
-        let result = await service().understand("an 80s sci-fi film I haven't seen", in: everything, genres: ["Sci-Fi", "Drama"])
+        StubService.intent = #"{"v":1,"kind":"browse","media":"movie","genre":"science_fiction","decade":1980,"watched":"unwatched","added":"any","favourites":true,"source":"clef-2"}"#
+        let svc = service()
+        await svc.warmUp()
+        let result = await svc.understand("an 80s sci-fi film I haven't seen", in: everything, genres: ["Sci-Fi", "Drama"])
         guard case .filter(let filter, let changed, true) = result else { Issue.record("got \(result)"); return }
-        #expect(filter.sentence == "Movies · unwatched · sci-fi · from the 1980s")      // the library's own genre name
+        #expect(filter.sentence == "Movies · unwatched · favourites · sci-fi · from the 1980s")      // the library's own genre name
         #expect(filter.query.includeItemTypes == [.movie])
-        #expect(Set(changed) == [.watched, .genre, .decade])
+        #expect(Set(changed) == [.watched, .favourites, .genre, .decade])
     }
 
     @Test func whenTheServiceIsOffTheDeviceReadsTheWords() async {

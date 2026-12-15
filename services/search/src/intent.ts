@@ -10,12 +10,13 @@ export interface Intent {
   minRating?: number;
   watched: "any" | "unwatched" | "watched";
   added: "any" | "week" | "month" | "year";
+  favourites?: boolean;
 }
 
 export interface Response extends Intent {
   /// The normalized words (the cache key).
   key: string;
-  source: "cache" | "jev" | "stub";
+  source: "cache" | "clef-2" | "jev" | "stub";
   /// For kind "title": what to search for (the request as typed).
   query: string;
 }

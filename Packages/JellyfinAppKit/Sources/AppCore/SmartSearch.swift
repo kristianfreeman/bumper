@@ -1,5 +1,5 @@
 public import Foundation
-public import JellyfinAPI
+import JellyfinAPI
 import Instrumentation
 
 /// What the search service (services/search) understood from a request: a
@@ -17,10 +17,12 @@ public struct SearchIntent: Sendable, Hashable, Codable {
     public var minRating: Double?
     public var watched: CollectionFilter.Watched = .any
     public var added: CollectionFilter.Added = .any
+    public var favourites: Bool?
     public var source: String?
 
     public init(kind: Kind, media: Media = .any, genre: String? = nil, decade: Int? = nil, maxMinutes: Int? = nil,
-                minRating: Double? = nil, watched: CollectionFilter.Watched = .any, added: CollectionFilter.Added = .any) {
+                minRating: Double? = nil, watched: CollectionFilter.Watched = .any, added: CollectionFilter.Added = .any,
+                favourites: Bool? = nil) {
         self.kind = kind
         self.media = media
         self.genre = genre
@@ -29,6 +31,7 @@ public struct SearchIntent: Sendable, Hashable, Codable {
         self.minRating = minRating
         self.watched = watched
         self.added = added
+        self.favourites = favourites
     }
 
     /// The service's genre keys, as the names libraries tend to use (first
@@ -51,6 +54,7 @@ extension CollectionFilter {
         var changed: [Part] = []
         if intent.watched != .any { watched = intent.watched; changed.append(.watched) }
         if intent.added != .any { added = intent.added; changed.append(.added) }
+        if intent.favourites == true { favourites = true; changed.append(.favourites) }
         if let decade = intent.decade { self.decade = decade; changed.append(.decade) }
         if let minutes = intent.maxMinutes { maxMinutes = minutes; changed.append(.length) }
         if let rating = intent.minRating { minRating = rating; changed.append(.rating) }
@@ -147,9 +151,15 @@ public actor SmartSearch {
         }
     }
 
-    /// HEAD on the endpoint, remembered for a minute (a failure for 30 s).
+    /// Pre-checks service availability (e.g. when Search opens) so the first
+    /// typed query doesn't pay a serial HEAD round-trip before POST.
+    public func warmUp() async {
+        _ = await isUp()
+    }
+
+    /// HEAD on the endpoint, remembered for five minutes when up (a failure for 30 s).
     func isUp() async -> Bool {
-        if let health, ContinuousClock.now - health.checked < (health.up ? .seconds(60) : .seconds(30)) { return health.up }
+        if let health, ContinuousClock.now - health.checked < (health.up ? .seconds(300) : .seconds(30)) { return health.up }
         guard let endpoint else { return false }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "HEAD"

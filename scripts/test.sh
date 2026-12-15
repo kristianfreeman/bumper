@@ -240,10 +240,10 @@ case "${1:-fast}" in
   collection) step build_for_testing; step ui_run -only-testing:"BumperUITests/CollectionTests" ;;
   people) step build_for_testing; step ui_run -only-testing:"BumperUITests/PeopleTests${2:+/$2}" ;;
   search)
-    # The search service, locally, answering without Jev.
+    # The search service, locally, answering without Workers AI.
     step build_for_testing
     (cd services/search && [[ -d node_modules ]] || npm install --silent)
-    (cd services/search && exec npx wrangler dev --port 8787 --var JEV_MODE:stub >"$PWD/../../build/wrangler.log" 2>&1) &
+    (cd services/search && exec npx wrangler dev --env stub --port 8787 >"$PWD/../../build/wrangler.log" 2>&1) &
     WRANGLER=$!
     for _ in $(seq 1 60); do curl -s -o /dev/null -w '%{http_code}' -I localhost:8787/v1/interpret | grep -q 204 && break; sleep 0.5; done
     step ui_run -only-testing:"BumperUITests/SearchTests${2:+/$2}"

@@ -1,18 +1,33 @@
 name = "bumper-search"
 main = "src/index.ts"
-compatibility_date = "2026-09-01"
+compatibility_date = "2026-10-01"
+
+[ai]
+binding = "AI"
 
 [vars]
 # The feature flag: anything but "true" answers 503, and the app falls back
-# to its own parser / a plain Jellyfin search.
+# to its own parser / local search.
 SEARCH_ENABLED = "true"
-# "stub": answer without calling Jev (local development and the app's UI test).
-JEV_MODE = "live"
+# "live": Clef 2.0 on Workers AI (@cf/cloudflare/clef-2).
+# "stub": answer without calling Workers AI (local development and UI tests).
+# "jev": fall back to TypeSafe AI (requires TYPESAFE_API_KEY secret).
+AI_MODE = "live"
 
 # Created with `wrangler kv namespace create INTENTS`.
 [[kv_namespaces]]
 binding = "INTENTS"
 id = "891b95c0cddf44a1a70757a9f801d7d7"
 
-# Secrets (wrangler secret put …): TYPESAFE_API_KEY, and optionally
-# CLIENT_TOKEN (the app sends it as a bearer token).
+# Optional secrets (wrangler secret put …):
+# CLIENT_TOKEN (the app sends it as a bearer token)
+# TYPESAFE_API_KEY (only needed if AI_MODE = "jev")
+
+# Purely local environment (no Workers AI remote session) for dev and UI tests:
+#   npx wrangler dev --env stub --port 8787
+[env.stub]
+vars = { SEARCH_ENABLED = "true", AI_MODE = "stub" }
+
+[[env.stub.kv_namespaces]]
+binding = "INTENTS"
+id = "891b95c0cddf44a1a70757a9f801d7d7"
