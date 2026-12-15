@@ -5,6 +5,18 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.7.0
+
+Instant, forgiving search across all of your libraries, on Apple TV, iPhone, iPad and Mac.
+
+Search
+- Your library is indexed on the device, so titles appear as you type instead of waiting on the server.
+- You don't need an exact match any more: partial prefixes, missing hyphens or punctuation ("spiderman", "walle", "its always sunny"), reordered words, acronyms ("lotr") and minor typos ("shawsank", "interstelar") all find the right title, and adding a year ("batman 1989") puts that release first.
+- Single-letter titles ("M", "9") work too.
+- Search now finds actors and directors (People), music artists, albums and songs, audiobooks, and your downloaded items offline.
+- Results appear as each part arrives, so episodes never hold up movies, shows or people.
+- Plain-word search ("funny 80s films I haven't seen", "my favourite sci-fi movies", "under 75 minutes") runs in parallel on Cloudflare Workers AI (Clef 2.0) and matches your library's own genre names straight away.
+
 ## 0.6.0
 
 Discover and Music. Home and the libraries are rebuilt around Discover, and your Jellyfin music plays in Bumper.
