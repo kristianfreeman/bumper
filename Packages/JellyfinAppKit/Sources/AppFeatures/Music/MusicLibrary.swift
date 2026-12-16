@@ -16,6 +16,7 @@ extension JellyfinClient {
     func songs(album id: String) async throws -> [BaseItem] {
         var q = ItemQuery(parentId: id, includeItemTypes: [.audio], sortBy: ["ParentIndexNumber", "IndexNumber", "SortName"], limit: 1000)
         q.imageTypes = [.primary]
+        q.enableTotalRecordCount = false
         return try await items(q).items
     }
 
@@ -24,6 +25,7 @@ extension JellyfinClient {
         var q = ItemQuery(includeItemTypes: [.audio], sortBy: ["ProductionYear", "Album", "ParentIndexNumber", "IndexNumber", "SortName"], sortOrder: .descending, limit: 2000)
         q.artistIds = [id]
         q.imageTypes = [.primary]
+        q.enableTotalRecordCount = false
         let songs = try await items(q).items
         // Newest album first, but each album from its first track.
         let albums = songs.reduce(into: [String]()) { order, s in
@@ -38,6 +40,7 @@ extension JellyfinClient {
     func albums(artist id: String) async throws -> [BaseItem] {
         var q = ItemQuery(includeItemTypes: [.musicAlbum], sortBy: ["ProductionYear", "PremiereDate", "SortName"], sortOrder: .descending, limit: 300)
         q.albumArtistIds = [id]
+        q.enableTotalRecordCount = false
         return try await items(q).items
     }
 
@@ -46,6 +49,7 @@ extension JellyfinClient {
         var q = ItemQuery(includeItemTypes: [.audio], sortBy: ["PlayCount", "SortName"], sortOrder: .descending, limit: limit)
         q.artistIds = [id]
         q.imageTypes = [.primary]
+        q.enableTotalRecordCount = false
         return try await items(q).items
     }
 

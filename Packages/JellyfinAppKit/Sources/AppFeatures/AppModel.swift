@@ -839,7 +839,13 @@ final class AppModel {
         }
     }
 
+    @ObservationIgnored private var lastForegroundRefresh: ContinuousClock.Instant = .now
+
     func refreshFromOtherDevices() {
+        // Skip duplicate launches (`.inactive → .active` right at start) and
+        // rapid app-switcher bounces so Home doesn't fire a second full reload.
+        guard ContinuousClock.now - lastForegroundRefresh >= .seconds(8) else { return }
+        lastForegroundRefresh = .now
         // Back in the app (the TV keeps it for days): the pages load again,
         // for anything added or watched elsewhere meanwhile.
         contentChanges += 1
@@ -998,7 +1004,11 @@ final class AppModel {
         if let existing = prewarmed[item.id], existing.1.duration(to: .now) < .seconds(60) { return }
         let planner = planner
         let start = item.resumePosition
-        let task = Task { try await planner.plan(item: item, client: session.client, startPosition: start) }
+        let task = Task {
+            try await MetadataTraffic.asBackground {
+                try await planner.plan(item: item, client: session.client, startPosition: start)
+            }
+        }
         prewarmed[item.id] = (task, .now)
     }
 
@@ -1030,9 +1040,11 @@ final class AppModel {
         let task = Task { [weak self] in
             guard let plan = try? await planTask.value, let self, !Task.isCancelled else { return }
             // Measured on an Apple TV 4K: preparing makes VLCKit start in
-            // ~0.18 s instead of 0.3–0.7 s; AVPlayer starts in ~0.45 s either
-            // way, so for it the prefetched plan is all that's worth holding.
-            guard plan.engine == .vlc else { self.preparing = nil; return }
+            // ~0.18 s instead of 0.3–0.7 s on LAN; AVPlayer starts in ~0.45 s
+            // either way, and over remote links pre-opening a paused VLC stream
+            // burns WAN bandwidth and risks :start-paused stalls before Play is
+            // even pressed (prewarmed PlaybackInfo is already cached above).
+            guard plan.engine == .vlc, plan.url.isOnLocalNetwork else { self.preparing = nil; return }
             let engine = self.makeEngine(plan.engine)
             do { try await engine.load(plan, autoplay: false) } catch { engine.stop(); return }
             guard !Task.isCancelled, self.preparing?.itemId == id else { engine.stop(); return }

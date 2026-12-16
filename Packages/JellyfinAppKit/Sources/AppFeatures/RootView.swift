@@ -489,32 +489,52 @@ struct MainTabView: View {
         guard let fresh else { return }
         TraceFile.write("app", "libraries: " + fresh.map { "\($0.name ?? "?") [\($0.collectionType ?? "nil") \($0.id)]" }.joined(separator: " | "))
         // Books libraries without audiobooks (e-books) get no tab.
-        var withAudiobooks: Set<String> = []
-        for lib in fresh where lib.collectionType == "books" {
-            var q = ItemQuery(parentId: lib.id, includeItemTypes: [.audioBook], limit: 1)
-            q.fields = []
-            if let page = try? await session.client.items(q), page.totalRecordCount > 0 || !page.items.isEmpty { withAudiobooks.insert(lib.id) }
+        let withAudiobooks: Set<String> = await MetadataTraffic.asBackground {
+            await withTaskGroup(of: String?.self) { group in
+                for lib in fresh where lib.collectionType == "books" {
+                    group.addTask { [client = session.client] in
+                        var q = ItemQuery(parentId: lib.id, includeItemTypes: [.audioBook], limit: 1)
+                        q.fields = []
+                        q.imageTypes = []
+                        q.enableTotalRecordCount = false
+                        guard let page = try? await client.items(q), !page.items.isEmpty else { return nil }
+                        return lib.id
+                    }
+                }
+                var out: Set<String> = []
+                for await id in group { if let id { out.insert(id) } }
+                return out
+            }
         }
         audiobookLibraries = withAudiobooks
         apply(fresh) { withAudiobooks.contains($0.id) }
         await ContentCache.shared.store(fresh, for: key)
         await countLibraries(fresh)
-        Task { await app.refreshSearchIndex() }
+        // Let Home finish painting and fetching visible posters before refreshing
+        // the on-device search index over a remote link.
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            await app.refreshSearchIndex()
+        }
     }
 
     /// What each library holds, for Settings → Libraries ("612 films").
     private func countLibraries(_ views: [BaseItem]) async {
-        var counts: [String: Int] = [:]
-        await withTaskGroup(of: (String, Int?).self) { group in
-            for view in views {
-                guard let kinds = LibraryWords.countedKinds(view.collectionType) else { continue }
-                group.addTask { [client = session.client] in
-                    var q = ItemQuery(parentId: view.id, includeItemTypes: kinds, limit: 0)
-                    q.fields = []
-                    return (view.id, try? await client.items(q).totalRecordCount)
+        let counts: [String: Int] = await MetadataTraffic.asBackground {
+            var counts: [String: Int] = [:]
+            await withTaskGroup(of: (String, Int?).self) { group in
+                for view in views {
+                    guard let kinds = LibraryWords.countedKinds(view.collectionType) else { continue }
+                    group.addTask { [client = session.client] in
+                        var q = ItemQuery(parentId: view.id, includeItemTypes: kinds, limit: 0)
+                        q.fields = []
+                        q.imageTypes = []
+                        return (view.id, try? await client.items(q).totalRecordCount)
+                    }
                 }
+                for await (id, n) in group { if let n { counts[id] = n } }
             }
-            for await (id, n) in group { if let n { counts[id] = n } }
+            return counts
         }
         app.libraryCounts = counts
     }

@@ -14,31 +14,47 @@ final class AudiobookLibraryModel {
     private(set) var sections: [BrowseSection] = []
     private(set) var lede: String?
 
-    /// Every books library's audiobooks, as one collection.
+    nonisolated private struct CachedBooks: Codable, Sendable {
+        let sections: [BrowseSection]
+        let lede: String?
+    }
+
+    /// Every books library's audiobooks, as one collection. Fetches each library
+    /// once (in parallel) with `dateCreated` and sorts recent books in memory
+    /// instead of downloading all audiobook files twice.
     func load(libraries: [BaseItem], client: JellyfinClient, app: AppModel) async {
-        func query(_ library: BaseItem, _ sort: [String], _ order: ItemSortOrder = .ascending) -> ItemQuery {
-            var q = ItemQuery(parentId: library.id, includeItemTypes: [.audioBook], sortBy: sort, sortOrder: order, limit: 2000)
-            q.fields = ItemField.card + [.chapters, .overview]
-            return q
+        let cacheKey = "audiobooks-" + libraries.map(\.id).joined(separator: "-")
+        if sections.isEmpty, let cached = await ContentCache.shared.value(CachedBooks.self, for: cacheKey) {
+            sections = cached.sections
+            lede = cached.lede
         }
-        var books: [Audiobook] = []
-        var recent: [(Date, Audiobook)] = []
-        for library in libraries {
-            guard let files = try? await client.items(query(library, ["SortName"])).items else { continue }
-            books += Audiobook.group(files, libraryId: library.id)
-            if let newest = try? await client.items(query(library, ["DateCreated", "SortName"], .descending)).items {
-                // Interleave libraries by their files' order; keep each library's newest first.
-                recent += Audiobook.group(newest, libraryId: library.id).enumerated().map { (Date(timeIntervalSince1970: -Double($0.offset)), $0.element) }
+
+        let books: [Audiobook] = await withTaskGroup(of: [Audiobook].self) { group in
+            for library in libraries {
+                group.addTask {
+                    var q = ItemQuery(parentId: library.id, includeItemTypes: [.audioBook], sortBy: ["SortName"], sortOrder: .ascending, limit: 2000)
+                    q.fields = ItemField.card + [.chapters, .overview, .dateCreated]
+                    q.enableTotalRecordCount = false
+                    guard let files = try? await client.items(q).items else { return [] }
+                    return Audiobook.group(files, libraryId: library.id)
+                }
             }
+            var all: [Audiobook] = []
+            for await chunk in group { all += chunk }
+            return all
         }
         guard !books.isEmpty else { sections = []; return }
         for book in books { app.audiobooks[book.id] = book }
-        let recentBooks = recent.sorted { $0.0 > $1.0 }.map(\.1)
+        let recentBooks = books.sorted {
+            let a = $0.parts.compactMap(\.dateCreated).max() ?? .distantPast
+            let b = $1.parts.compactMap(\.dateCreated).max() ?? .distantPast
+            return a > b
+        }
 
         var out: [BrowseSection] = []
         let listening = books.filter { $0.resumePosition != nil && !$0.isFinished }
         let hours = Int(books.reduce(0) { $0 + $1.duration } / 3600)
-        lede = "\(books.count) book\(books.count == 1 ? "" : "s"), \(hours > 0 ? "\(hours) hours of listening" : "under an hour of listening")" + (listening.isEmpty ? "." : " — \(listening.count) in progress.")
+        let nextLede = "\(books.count) book\(books.count == 1 ? "" : "s"), \(hours > 0 ? "\(hours) hours of listening" : "under an hour of listening")" + (listening.isEmpty ? "." : " — \(listening.count) in progress.")
         if !listening.isEmpty { out.append(BrowseSection(id: "listening", title: "Still listening", items: listening.map(\.card), style: .square, subtitle: listening.first.map { "Back to \($0.title)." })) }
         if !recentBooks.isEmpty { out.append(BrowseSection(id: "recent", title: "Recently added", items: Array(recentBooks.prefix(20)).map(\.card), style: .square, subtitle: recentBooks.first.map { "Most recently, \($0.title)." })) }
         out.append(BrowseSection(id: "all", title: "All audiobooks", items: books.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map(\.card), style: .square, subtitle: "A to Z."))
@@ -47,7 +63,9 @@ final class AudiobookLibraryModel {
         for (author, theirs) in byAuthor.filter({ $0.value.count >= 2 }).sorted(by: { $0.value.count > $1.value.count }).prefix(6) {
             out.append(BrowseSection(id: "author-\(author)", title: "By \(author)", items: theirs.map(\.card), style: .square, subtitle: "\(theirs.count) of their books."))
         }
+        lede = nextLede
         sections = out
+        await ContentCache.shared.store(CachedBooks(sections: out, lede: nextLede), for: cacheKey)
     }
 }
 

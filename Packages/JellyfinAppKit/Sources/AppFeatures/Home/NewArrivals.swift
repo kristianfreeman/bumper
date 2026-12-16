@@ -50,17 +50,32 @@ nonisolated enum Arrivals {
             return items.map { Arrival(card: $0, added: $0.dateCreated ?? .distantPast) }
         case .episodes:
             async let shows = client.items(query(.series, library: library, limit: 60)).items
-            let episodes = try await client.items(query(.episode, library: library, limit: min(500, limit * 8))).items
+            let episodes = try await client.items(query(.episode, library: library, limit: min(500, limit * 5))).items
             let cutoff = Date.now.addingTimeInterval(-newShowWindow)
             let newShows = Set(((try? await shows) ?? []).filter { ($0.dateCreated ?? .distantPast) > cutoff }.map(\.id))
             return Array(group(episodes, excluding: newShows).prefix(limit))
         }
     }
 
+    /// Fetches both New Episodes and New Shows for a TV library in one pair of
+    /// queries (sharing the recent Series fetch instead of asking twice).
+    static func fetchTV(library: String, client: JellyfinClient, limit: Int) async -> (episodes: [Arrival], shows: [Arrival]) {
+        async let showsPage = try? client.items(query(.series, library: library, limit: max(60, limit))).items
+        async let episodesPage = try? client.items(query(.episode, library: library, limit: min(200, limit * 5))).items
+        let shows = await showsPage ?? []
+        let episodes = await episodesPage ?? []
+        let cutoff = Date.now.addingTimeInterval(-newShowWindow)
+        let newShowIds = Set(shows.filter { ($0.dateCreated ?? .distantPast) > cutoff }.map(\.id))
+        let groupedEpisodes = Array(group(episodes, excluding: newShowIds).prefix(limit))
+        let newShows = Array(shows.prefix(limit)).map { Arrival(card: $0, added: $0.dateCreated ?? .distantPast) }
+        return (groupedEpisodes, newShows)
+    }
+
     static func query(_ type: ItemKind, library: String, limit: Int) -> ItemQuery {
         var q = ItemQuery(parentId: library, includeItemTypes: [type], sortBy: ["DateCreated", "SortName"], sortOrder: .descending)
         q.limit = limit
         q.fields = ItemField.card + [.dateCreated]
+        q.enableTotalRecordCount = false
         return q
     }
 

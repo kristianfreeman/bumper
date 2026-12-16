@@ -36,7 +36,7 @@ public final class VLCEngine: PlayerEngine {
     public private(set) var stats = EngineStats()
     @ObservationIgnored public private(set) var lastSeekFrameAt: ContinuousClock.Instant?
 
-    public var playheadNow: Duration { Self.duration(player.time) ?? currentTime }
+    public var playheadNow: Duration { Self.duration(player?.time) ?? currentTime }
     public var videoView: PlatformView { surface }
     #if os(iOS)
     public var pictureInPicture: PictureInPicture? { floating.pip }
@@ -46,7 +46,7 @@ public final class VLCEngine: PlayerEngine {
     public let pictureInPicture: PictureInPicture? = nil
     #endif
 
-    @ObservationIgnored private let player: VLCMediaPlayer
+    @ObservationIgnored private var player: VLCMediaPlayer?
     @ObservationIgnored private let surface: VLCSurface
     @ObservationIgnored private let events = Events()
     @ObservationIgnored private var plan: PlaybackPlan?
@@ -94,7 +94,8 @@ public final class VLCEngine: PlayerEngine {
         // player-level options — the video output — on a device; written
         // without their dashes, which the argument parser would take as flags).
         let extra = (UserDefaults.standard.string(forKey: "vlcPlayerOptions") ?? "").split(separator: " ").map { $0.hasPrefix("-") ? String($0) : "--" + $0 }
-        player = VLCMediaPlayer(options: subtitleStyle.options + extra)
+        let player = VLCMediaPlayer(options: subtitleStyle.options + extra)
+        self.player = player
         if Silence.on { player.audio?.isMuted = true }
         #if os(iOS)
         let floating = VLCFloating()
@@ -209,6 +210,7 @@ public final class VLCEngine: PlayerEngine {
     /// it hasn't after 3 s.
     private func stopAndWait() async -> Bool {
         await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            guard let player else { c.resume(returning: true); return }
             stopped = c
             player.stop()
             Task { [weak self] in
@@ -266,7 +268,7 @@ public final class VLCEngine: PlayerEngine {
         // An MKV whose index VLCKit would throw away: through the proxy that fixes it.
         let url = Self.isMatroska(plan.mediaSource.container) && plan.method == .directPlay && plan.url.scheme?.hasPrefix("http") == true
             ? await SeekHeadProxy.shared.served(plan.url) : plan.url
-        guard let media = VLCMedia(url: url) else { throw VLCEngineError.cannotOpen }
+        guard let player, let media = VLCMedia(url: url) else { throw VLCEngineError.cannotOpen }
         // On the chosen audio track, with no subtitle until the player
         // selects one. (No `:start-time`: VLC 4 makes it the clip's in-point,
         // so the clock, the length and every later seek become relative to
@@ -275,12 +277,9 @@ public final class VLCEngine: PlayerEngine {
         media.addOption(":sub-track=-1")
         // Half a second ahead is plenty on the home network. Over the
         // internet (your family, on your server) the stream arrives in fits:
-        // a late bit of audio was thrown away, so the sound cut in and out
-        // and the subtitles fell behind (a 10.7 Mb/s film Infuse played fine).
-        // Four seconds rides it out, and costs little at the start: the four
-        // seconds arrive faster than they play.
+        // three seconds rides it out without making initial startup drag.
         let remote = !plan.url.isOnLocalNetwork
-        media.addOption(":network-caching=\(remote ? 4000 : 500)")
+        media.addOption(":network-caching=\(remote ? 3000 : 500)")
         // The clock runs on the system clock, not the audio output: after a
         // seek VLC otherwise waits ~1 s for the audio output to restart before
         // the picture moves (measured on an Apple TV 4K: ±10 s skip 1.9 s →
@@ -298,8 +297,18 @@ public final class VLCEngine: PlayerEngine {
         AudioSessionReport.write("opening")
         // Read ahead further and treat forward seeks within it as reads, not
         // new HTTP requests: ±10 s skips 0.96 → 0.70 s on an Apple TV 4K.
-        media.addOption(":prefetch-buffer-size=131072")          // KiB (128 MiB)
-        media.addOption(":prefetch-seek-threshold=67108864")     // bytes (64 MiB)
+        // Over the internet, keep the prefetch buffer modest (32 MiB instead of
+        // 128 MiB, which pressured jetsam alongside 4K decode) and keep the
+        // linear-seek threshold small (1 MiB instead of 64 MiB — linearly
+        // downloading 64 MiB over WAN instead of issuing an HTTP Range request
+        // stalled remote starts and seeks for tens of seconds).
+        #if os(iOS)
+        let lanPrefetchKiB = 32768                               // 32 MiB on phone/iPad
+        #else
+        let lanPrefetchKiB = 65536                               // 64 MiB on TV/Mac
+        #endif
+        media.addOption(":prefetch-buffer-size=\(remote ? 32768 : lanPrefetchKiB)")
+        media.addOption(":prefetch-seek-threshold=\(remote ? 1048576 : 16777216)")
         // MKV: seek with the file's Cues. VLC's default MKV demuxer treats
         // them as unconfirmed and, over HTTP (no fast seek to check them),
         // seeks from the first cluster instead — reading everything up to a
@@ -349,7 +358,9 @@ public final class VLCEngine: PlayerEngine {
             }
             Task { [weak self] in                     // never hang a play request
                 try? await Task.sleep(for: .seconds(20))
-                self?.finishStart(throwing: VLCEngineError.timedOut)
+                guard let self, self.started != nil else { return }
+                self.finishStart(throwing: VLCEngineError.timedOut)
+                self.stop()
             }
         }
         startStats()
@@ -390,24 +401,25 @@ public final class VLCEngine: PlayerEngine {
             return
         }
         pausedAt = nil
-        player.play()
-        if Silence.on { player.audio?.isMuted = true }
+        player?.play()
+        if Silence.on { player?.audio?.isMuted = true }
     }
 
     public func pause() {
         wantsPlay = false
         pausedAt = .now
-        player.pause()
+        player?.pause()
         status = .paused
         updateFloating()
     }
 
     public func setRate(_ rate: Float) {
         self.rate = rate
-        player.rate = rate
+        player?.rate = rate
     }
 
     public func seek(to time: Duration) async {
+        guard let player else { return }
         let span = Span(.seekLatency)
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             seekWaiter?.continuation.resume()            // a newer seek supersedes
@@ -434,30 +446,43 @@ public final class VLCEngine: PlayerEngine {
         if floating.pip.isActive { floating.pip.stop() }
         floating.closed()
         #endif
+        for observer in routeObservers { NotificationCenter.default.removeObserver(observer) }
+        routeObservers.removeAll()
         statsTask?.cancel()
         statsTask = nil
-        player.delegate = nil
-        player.stop()
         seekWaiter?.continuation.resume()
         seekWaiter = nil
         finishStart(throwing: CancellationError())
+        if let p = player {
+            player = nil
+            p.delegate = nil
+            p.drawable = nil
+            // Stop and release off the main actor: libvlc_media_player_release
+            // joins the input thread, which on a stalled remote socket would
+            // otherwise block main until the OS watchdog kills the app.
+            nonisolated(unsafe) let dying = p
+            DispatchQueue.global(qos: .utility).async {
+                dying.stop()
+            }
+        }
         status = .idle
     }
 
     public func setVolume(_ volume: Float) {
-        player.audio?.volume = Int32(max(0, min(1, volume)) * 100)
+        player?.audio?.volume = Int32(max(0, min(1, volume)) * 100)
     }
 
     // MARK: Tracks (Jellyfin stream index ↔ VLC track, by order within type)
 
     public func selectAudio(_ streamIndex: Int) async {
-        guard let n = audioOrder(of: streamIndex), n < player.audioTracks.count else { return }
+        guard let player, let n = audioOrder(of: streamIndex), n < player.audioTracks.count else { return }
         player.audioTracks[n].isSelectedExclusively = true
         selectedAudioTrack = streamIndex
     }
 
     public func selectSubtitle(_ stream: MediaStream?, external: URL?) async {
         defer { refreshActiveSubtitle() }
+        guard let player else { return }
         guard let stream else {
             player.deselectAllTextTracks()
             return
@@ -470,6 +495,7 @@ public final class VLCEngine: PlayerEngine {
             // paused) and doesn't always select it: wait for it, then do.
             for _ in 0..<15 {
                 try? await Task.sleep(for: .milliseconds(150))
+                guard let player = self.player else { return }
                 if player.textTracks.count > before, let added = player.textTracks.last {
                     if !added.isSelected { added.isSelectedExclusively = true }
                     break
@@ -488,18 +514,18 @@ public final class VLCEngine: PlayerEngine {
     /// Read from VLC each time: it can select a track by itself (an MKV's
     /// default ASS, with `:sub-track=-1` and nothing asked for).
     public var drawnSubtitleStream: Int? {
-        guard let n = player.textTracks.firstIndex(where: { $0.isSelected }) else { return nil }
+        guard let player, let n = player.textTracks.firstIndex(where: { $0.isSelected }) else { return nil }
         let embedded = (plan?.mediaSource.subtitleStreams ?? []).filter { $0.isExternal != true }
         return n < embedded.count ? embedded[n].index : sidecarStream
     }
 
     /// What VLC itself says is selected (tracks can appear a moment after open).
     private func refreshActiveSubtitle() {
-        activeSubtitleTrack = player.textTracks.first { $0.isSelected }?.trackName
+        activeSubtitleTrack = player?.textTracks.first { $0.isSelected }?.trackName
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard let self else { return }
-            self.activeSubtitleTrack = self.player.textTracks.first { $0.isSelected }?.trackName
+            self.activeSubtitleTrack = self.player?.textTracks.first { $0.isSelected }?.trackName
         }
     }
 
@@ -562,6 +588,7 @@ public final class VLCEngine: PlayerEngine {
     // MARK: Events (main queue)
 
     fileprivate func stateChanged(_ state: VLCMediaPlayerState) {
+        guard let player else { return }
         TraceFile.write("vlc", "state \(state.rawValue) at \(player.time.value?.intValue ?? -1) ms")
         defer { updateFloating() }
         switch state {
@@ -616,7 +643,7 @@ public final class VLCEngine: PlayerEngine {
     }
 
     fileprivate func timeChanged() {
-        guard var now = Self.duration(player.time) else { return }
+        guard let player, var now = Self.duration(player.time) else { return }
         defer { updateFloating() }
         // Opened held (`:start-paused`, a prepared item) on the monotonic
         // clock, VLC's `time` after play() can be the system clock's, not the
@@ -659,8 +686,8 @@ public final class VLCEngine: PlayerEngine {
             TraceFile.write("vlc", "First frame in \(Int(ms)) ms at \(Int(now.milliseconds)) ms (asked \(Int(plan?.startPosition.milliseconds ?? 0)))")
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2))
-                guard let self else { return }
-                TraceFile.write("vlc", "clock 2 s later: \(self.player.time.value?.intValue ?? -1) ms, position \(self.player.position)")
+                guard let self, let player = self.player else { return }
+                TraceFile.write("vlc", "clock 2 s later: \(player.time.value?.intValue ?? -1) ms, position \(player.position)")
                 self.describeSurface()
             }
         }
@@ -677,14 +704,14 @@ public final class VLCEngine: PlayerEngine {
             var last: (decoded: Int, lost: Int, late: Int, shown: Int) = (0, 0, 0, 0)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, let media = self.player.media else { return }
+                guard let self, let player = self.player, let media = player.media else { return }
                 let s = media.statistics
                 tick += 1
                 // Every few seconds in the trace (10 by default): frames decoded, shown, dropped and late
                 // over that time ("laggy" on a real TV is one of these).
                 if tick % TraceFile.statsWindow == 0 {
                     let now = (decoded: Int(s.decodedVideo), lost: Int(s.lostPictures), late: Int(s.latePictures), shown: Int(s.displayedPictures))
-                    TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(self.player.rate)")
+                    TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(player.rate)")
                     last = now
                 }
                 self.watchDecoder(decoded: Int(s.decodedVideo), bitrate: Double(s.demuxBitrate) * 8)
@@ -762,7 +789,7 @@ public final class VLCEngine: PlayerEngine {
     }
 
     public func setFillsScreen(_ fill: Bool) {
-        player.videoFitMode = fill ? .larger : .smaller
+        player?.videoFitMode = fill ? .larger : .smaller
     }
 }
 

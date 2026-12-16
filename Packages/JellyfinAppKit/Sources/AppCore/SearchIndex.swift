@@ -555,7 +555,9 @@ public actor SearchIndex {
         }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.fetchAll(client: client, accountId: accountId, libraries: libraries)
+            await MetadataTraffic.asBackground {
+                await self.fetchAll(client: client, accountId: accountId, libraries: libraries)
+            }
         }
         inFlight = task
         await task.value

@@ -24,17 +24,31 @@ final class DetailPrefetcher {
         return entry.item
     }
 
+    /// Exact image requests the detail page's `FocusBackdrop` and `TitleArt`
+    /// will ask for, so prefetches hit memory and disk caches instead of
+    /// downloading an oversized duplicate.
+    static func imageRequests(for item: BaseItem, client: JellyfinClient, displayScale: CGFloat = 2) -> [ImageRequest] {
+        var requests: [ImageRequest] = []
+        if let backdrop = ArtworkSource.resolve(item, .backdrop)?.request(client: client, pixelWidth: 1920) {
+            requests.append(backdrop)
+        }
+        if item.kind != .episode {
+            let baseLogoWidth: CGFloat = item.kind == .series ? 440 : 640
+            let logoPoints = (baseLogoWidth * Layout.pick(tv: 1, mac: 0.7, pad: 0.75, phone: 0.55)).rounded()
+            if let logo = ArtworkSource.resolve(item, .logo)?.request(client: client, pixelWidth: Int(logoPoints * displayScale)) {
+                requests.append(logo)
+            }
+        }
+        return requests
+    }
+
     func prefetch(_ item: BaseItem, client: JellyfinClient, displayScale: CGFloat = 2) {
         let id = item.id
         guard freshItem(id) == nil, inflight[id] == nil else { return }
-        // Backdrop + logo at detail-page size, straight into the image caches.
-        let requests = [(ArtworkKind.backdrop, 1920.0), (.logo, 640.0)].compactMap { kind, width in
-            ArtworkSource.resolve(item, kind)?.request(client: client, pixelWidth: Int(width * displayScale))
-        }
-        ImagePipeline.shared.prefetch(requests)
+        ImagePipeline.shared.prefetch(Self.imageRequests(for: item, client: client, displayScale: displayScale))
         inflight[id] = Task { [weak self] in
             defer { self?.inflight[id] = nil }
-            guard let full = try? await client.item(id: id) else { return }
+            guard let full = await MetadataTraffic.asBackground({ try? await client.item(id: id) }) else { return }
             self?.store(full)
         }
     }

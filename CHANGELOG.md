@@ -5,9 +5,23 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
-## 0.7.0
+## 0.6.1
 
-Instant, forgiving search across all of your libraries, on Apple TV, iPhone, iPad and Mac.
+Faster everywhere — especially over the internet — plus reliable remote playback and instant fuzzy search.
+
+Remote performance and loading
+- Home paints Continue Watching and Next Up as soon as the first request returns, instead of waiting for New Movies, New Episodes, New Shows and Playlists behind it.
+- Background work (Discover previews, genre counts, library counts, search indexing, Top Shelf, theme lookups, playback reporting and speculative prewarms) no longer stalls visible posters from loading, and visible artwork fetches run with higher concurrency.
+- Eliminated the 20–35 per-genre server count storm on Home and Library screens by answering Discover counts and preview posters locally from the on-device library index when available, caching genres, and trimming Discover preview queries from 24 items down to 6–8.
+- Smaller, faster artwork over the internet: requests WebP images (quality 82) instead of full JPEGs and uncompressed PNG logos, drops unused overview/genre fields from Home rows, and aligns detail-page backdrop/logo prefetches with the exact sizes shown on screen so prefetches actually hit the cache.
+- Music and Audiobook libraries now load with 3 parallel requests and a single cached fetch instead of 10-query waterfalls or double 2,000-item downloads, and show pages load seasons, Next Up and episodes in parallel.
+- Coalesced Home and Library reloads and added a foreground-refresh cooldown so launching the app no longer fires duplicate full reloads.
+
+Remote playback
+- Fixed long hangs and crashes when starting MKV movies over the internet: lowered VLC's remote linear-seek threshold from 64 MiB to 1 MiB (so seeks issue HTTP Range requests instead of downloading 64 MB linearly over WAN) and trimmed remote prefetch memory from 128 MiB to 32 MiB.
+- Made the MKV SeekHead probe stream-bounded and 4 s-capped so a remote proxy that ignores Range headers can never buffer a multi-gigabyte file into RAM or OOM the app, and fixed a delegate concurrency race in the local relay.
+- Stopped pre-opening paused VLC streams remotely on focus and stopped forcing `:start-paused` on iPhone, iPad and Mac where no TV HDMI mode switch is needed.
+- Stopped VLC teardown from blocking the main thread on stalled remote sockets (preventing watchdog crashes on timeout or exit), and reduced decoded-image memory caps on iOS/tvOS with automatic clearing under memory pressure.
 
 Search
 - Your library is indexed on the device, so titles appear as you type instead of waiting on the server.

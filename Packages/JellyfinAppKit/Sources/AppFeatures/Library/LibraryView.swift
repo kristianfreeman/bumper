@@ -14,6 +14,8 @@ final class LibraryModel {
     /// Because you watched, genres, every collection, the decades (each
     /// loads as it comes into view).
     let shelves = LazyShelves()
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var reloadPending = false
 
     /// The library's own noun ("shows"), set as it loads.
     private var noun: LibraryWords.Noun = ("title", "titles")
@@ -26,51 +28,73 @@ final class LibraryModel {
                           noun: noun, newest: sections.first(where: { $0.id == "recent" })?.items.first, isShows: isShows)
     }
 
-    func load(library: BaseItem, client: JellyfinClient, collections: [BaseItem] = []) async {
+    func load(library: BaseItem, client: JellyfinClient, collections: [BaseItem] = [], catalog: SearchCatalog? = nil) async {
+        if isLoading {
+            reloadPending = true
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        repeat {
+            reloadPending = false
+            await performLoad(library: library, client: client, collections: collections, catalog: catalog)
+        } while reloadPending
+    }
+
+    private func performLoad(library: BaseItem, client: JellyfinClient, collections: [BaseItem], catalog: SearchCatalog?) async {
         let key = "library-\(library.id)"
         shelves.cacheKey = "library-lines-\(library.id)"
         await shelves.restore()
         if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key) { sections = cached }
         let types = Self.types(for: library)
 
-        func query(_ sort: [String], _ order: ItemSortOrder = .ascending, filters: [String] = [], limit: Int = 24) -> ItemQuery {
+        func query(_ sort: [String], _ order: ItemSortOrder = .ascending, filters: [String] = [], limit: Int = 6,
+                   count: Bool = false) -> ItemQuery {
             var q = ItemQuery(parentId: library.id, includeItemTypes: types, sortBy: sort, sortOrder: order, limit: limit)
             q.filters = filters
+            q.enableTotalRecordCount = count
             return q
         }
         let noun = Self.noun(for: library)
         self.noun = noun
         isShows = library.collectionType == "tvshows"
         // Continue Watching, of this library: a shows library's are episodes.
-        var resume = query(["DatePlayed"], .descending, filters: ["IsResumable"])
+        var resume = query(["DatePlayed"], .descending, filters: ["IsResumable"], limit: 24, count: false)
         if isShows { resume.includeItemTypes = [.episode] }
+        var recentQ = query(["DateCreated", "SortName"], .descending, limit: 12, count: false)
+        recentQ.fields = ItemField.card + [.dateCreated]
         var specs: [(String, String, ItemQuery, BrowseSection.Style)] = [
             ("resume", "Continue Watching", resume, .poster),
-            ("recent", "Recently added", query(["DateCreated", "SortName"], .descending), .landscape),
+            ("recent", "Recently added", recentQ, .landscape),
             // Not a row (its page is the button by the title): how many, for both.
-            ("all", Self.allTitle(for: library), query(["SortName"], limit: 1), .landscape),
-            ("unwatched", "Haven't seen yet", query(["Random"], filters: ["IsUnplayed"]), .landscape),
-            ("favorites", "Your favourites", query(["SortName"], filters: ["IsFavorite"]), .landscape),
-            ("top", "Highest rated", query(["CommunityRating", "SortName"], .descending), .landscape),
-            ("released", "Newest releases", query(["PremiereDate", "SortName"], .descending), .landscape),
+            ("all", Self.allTitle(for: library), query(["SortName"], limit: 1, count: true), .landscape),
+            ("unwatched", "Haven't seen yet", query(["Random"], filters: ["IsUnplayed"], limit: 6, count: true), .landscape),
+            ("favorites", "Your favourites", query(["SortName"], filters: ["IsFavorite"], limit: 6, count: false), .landscape),
+            ("top", "Highest rated", query(["CommunityRating", "SortName"], .descending, limit: 6, count: false), .landscape),
+            ("released", "Newest releases", query(["PremiereDate", "SortName"], .descending, limit: 6, count: false), .landscape),
         ]
         // Movies: the server's Collections (box sets) as a row, not a tab.
         if library.collectionType == "movies", let boxsets = collections.first {
-            var q = ItemQuery(parentId: boxsets.id, includeItemTypes: [.boxSet], sortBy: ["SortName"], limit: 24)
+            var q = ItemQuery(parentId: boxsets.id, includeItemTypes: [.boxSet], sortBy: ["SortName"], limit: 6)
             q.recursive = true
+            q.enableTotalRecordCount = false
             specs.insert(("collections", "Collections", q, .landscape), at: min(2, specs.count))
         }
         let fresh = await withTaskGroup(of: (Int, BrowseSection?).self) { group in
             for (i, spec) in specs.enumerated() {
                 group.addTask {
-                    guard let page = try? await client.items(spec.2), !page.items.isEmpty else { return (i, nil) }
+                    let isDiscoverPreview = spec.0 != "resume" && spec.0 != "all" && spec.0 != "recent"
+                    let fetch: () async -> ItemsPage? = { try? await client.items(spec.2) }
+                    let page = isDiscoverPreview ? await MetadataTraffic.asBackground { await fetch() } : await fetch()
+                    guard let page, !page.items.isEmpty else { return (i, nil) }
                     var all = spec.2
                     all.limit = 100
+                    all.enableTotalRecordCount = true
                     var section = BrowseSection(id: spec.0, title: spec.1, items: page.items, style: spec.3, seeAll: all)
-                    section.total = page.totalRecordCount
+                    section.total = spec.2.enableTotalRecordCount ? page.totalRecordCount : nil
                     section.library = library.name
-                    await Self.narrow(&section, page: page, client: client)
-                    section.subtitle = LibraryWords.subtitle(spec.0, total: page.totalRecordCount, noun: noun, first: page.items.first,
+                    Self.narrow(&section, page: page)
+                    section.subtitle = LibraryWords.subtitle(spec.0, total: section.total ?? page.items.count, noun: noun, first: page.items.first,
                                                              minRating: section.minRating, decade: section.decade)
                     return (i, section)
                 }
@@ -87,15 +111,15 @@ final class LibraryModel {
 
         loadedOnce = true
         let collectionsLibrary = library.collectionType == "movies" ? collections.first : nil
-        shelves.replace(await Shelves.library(library, collections: collectionsLibrary, client: client))
+        shelves.replace(await Shelves.library(library, collections: collectionsLibrary, client: client, catalog: catalog))
     }
 
     /// The rows that are only an order ("Recently added", "Highest rated",
     /// "Newest releases") opened the whole library re-sorted behind "View
-    /// all" — the same 140 shows each time. Each gets a window of its own,
-    /// and the count that goes with it.
-    nonisolated static func narrow(_ section: inout BrowseSection, page: ItemsPage, client: JellyfinClient, now: Date = .now) async {
-        guard var q = section.seeAll else { return }
+    /// all" — the same 140 shows each time. Each gets a window of its own
+    /// without blocking on extra server COUNT(*) round trips.
+    nonisolated static func narrow(_ section: inout BrowseSection, page: ItemsPage, now: Date = .now) {
+        guard let q = section.seeAll else { return }
         switch section.id {
         case "recent":
             // The shortest window that still fills the row (the row is newest
@@ -108,25 +132,17 @@ final class LibraryModel {
                 let inside = dates.filter { $0 >= cutoff }.count
                 if inside >= 8 {
                     section.added = window
-                    // Exact while the window ends inside the loaded page.
                     section.total = inside < page.items.count ? inside : nil
                     return
                 }
             }
-            return
         case "top":
             section.minRating = 7.5
-            q.minCommunityRating = 7.5
         case "released":
-            let decade = Calendar.current.component(.year, from: now) / 10 * 10
-            section.decade = decade
-            q.years = Array(decade..<(decade + 10))
+            section.decade = Calendar.current.component(.year, from: now) / 10 * 10
         default:
             return
         }
-        q.limit = 1
-        q.fields = []
-        section.total = (try? await client.items(q))?.totalRecordCount
     }
 
     /// "film"/"films", "show"/"shows" — for the copy.
@@ -203,7 +219,8 @@ struct LibraryView: View {
                 case .discover(let section):
                     DiscoverLine(section: section) { id in
                         guard let client = app.session?.client else { return }
-                        Task { await model.shelves.near(id, client: client) }
+                        let catalog = app.searchIndex.snapshot
+                        Task { await model.shelves.near(id, client: client, catalog: catalog) }
                     }
                 }
             }
@@ -212,10 +229,14 @@ struct LibraryView: View {
         .task {
             tracker.onDwell = { [app] item in HomeView.prefetch(item, app: app) }
             guard let client = app.session?.client else { return }
-            await model.load(library: library, client: client, collections: app.collectionLibraries)
+            await model.load(library: library, client: client, collections: app.collectionLibraries, catalog: app.searchIndex.snapshot)
         }
         .onChange(of: app.contentChanges) { _, _ in
-            Task { if let client = app.session?.client { await model.load(library: library, client: client, collections: app.collectionLibraries) } }
+            Task {
+                if let client = app.session?.client {
+                    await model.load(library: library, client: client, collections: app.collectionLibraries, catalog: app.searchIndex.snapshot)
+                }
+            }
         }
         .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "library-\(library.id)")
     }
@@ -327,7 +348,8 @@ final class CollectionPageModel {
     }
 
     func loadGenres(parentId: String?, client: JellyfinClient) async {
-        guard genres.isEmpty, let list = try? await client.genres(parentId: parentId).items else { return }
+        guard genres.isEmpty,
+              let list = await MetadataTraffic.asBackground({ try? await client.genres(parentId: parentId).items }) else { return }
         genres = list.compactMap(\.name)
     }
 }

@@ -48,6 +48,15 @@ struct FetchGateTests {
         #expect(await gate.waiting == 0)
     }
 
+    @Test func backgroundWorkDoesNotMarkMetadataTrafficBusy() async {
+        #expect(!MetadataTraffic.isBackground)
+        let wasBackground = await MetadataTraffic.asBackground {
+            MetadataTraffic.isBackground
+        }
+        #expect(wasBackground)
+        #expect(!MetadataTraffic.isBackground)
+    }
+
     private actor Order {
         var names: [String] = []
         func add(_ name: String) { names.append(name) }

@@ -121,6 +121,7 @@ final class PlayerController {
             let matching = app.settings.matchContent
             let plan: PlaybackPlan
             let engine: any PlayerEngine
+            let alreadyPlaying: Bool
             if let ready = await app.takePrepared(for: request) {
                 // Opened and buffered while Play had focus: nothing left but to start.
                 plan = ready.plan
@@ -135,6 +136,7 @@ final class PlayerController {
                     DisplayModeManager.request(for: plan.mediaSource.videoStream)
                     await DisplayModeManager.waitForSwitch()
                 }
+                alreadyPlaying = false
             } else {
                 let start = request.resume ? request.item.resumePosition : nil
                 if let file = app.downloads?.localFile(for: request.item.id), let record = app.downloads?.record(request.item.id),
@@ -157,15 +159,21 @@ final class PlayerController {
                 if matching { DisplayModeManager.request(for: plan.mediaSource.videoStream) }
                 engine = app.makeEngine(plan.engine)
                 self.engine = engine
-                // The TV's HDMI resync (1–3 s on real TVs) runs *concurrently* with
-                // open + buffer + first-frame decode; the clock only starts once
-                // both are done. Cost = max(switch, load), not the sum.
-                async let modeSwitch: Void = matching ? DisplayModeManager.waitForSwitch() : ()
-                try await engine.load(plan, autoplay: false)
+                // Only hold on `:start-paused` when overlapping with a real TV
+                // HDMI mode switch; everywhere else start playing immediately
+                // so remote VLC streams never stall waiting for `.paused`.
+                #if os(tvOS)
+                let holdForModeSwitch = matching
+                #else
+                let holdForModeSwitch = false
+                #endif
+                async let modeSwitch: Void = holdForModeSwitch ? DisplayModeManager.waitForSwitch() : ()
+                try await engine.load(plan, autoplay: !holdForModeSwitch)
                 await modeSwitch
+                alreadyPlaying = !holdForModeSwitch
             }
             attachPictureInPicture(engine)
-            engine.play()
+            if !alreadyPlaying { engine.play() }
             phase = .playing
             let ready = totalSpan.end()
             Self.log.info("Tap → playing in \(ready.milliseconds, privacy: .public) ms (mode switch overlapped)")
@@ -217,6 +225,7 @@ final class PlayerController {
             watchMemory()
             if app.options.seekBench { Task { await SeekBench.run(self) } }
         } catch {
+            engine?.stop()
             phase = .failed(error.localizedDescription)
             Self.log.error("Playback failed: \(error.localizedDescription, privacy: .public)")
             TraceFile.write("player", "Playback failed: \(error.localizedDescription)")
@@ -332,22 +341,27 @@ final class PlayerController {
     }
 
     private func loadSidecars(client: JellyfinClient, plan: PlaybackPlan) async {
-        async let segs = Self.loadSegments(client: client, item: plan.item)
-        if plan.item.kind == .episode, let seriesId = plan.item.seriesId {
-            if let eps = try? await client.episodes(seriesId: seriesId, seasonId: nil).items,
-               let idx = eps.firstIndex(where: { $0.id == plan.item.id }) {
-                // Background goes round: after the last, the first again.
-                if idx + 1 < eps.count { nextEpisode = eps[idx + 1] }
-                followingEpisodes = Array(eps.dropFirst(idx + 1).prefix(12))
-                firstEpisode = eps.first
-            }
-        }
         // Like the show (an episode's own Similar is thin), not the show itself.
         let show = plan.item.seriesId ?? plan.item.id
-        if let like = try? await client.similar(to: show, limit: 12).items {
+        let (segs, eps, like) = await MetadataTraffic.asBackground {
+            async let segs = Self.loadSegments(client: client, item: plan.item)
+            async let eps: [BaseItem]? = {
+                guard plan.item.kind == .episode, let seriesId = plan.item.seriesId else { return nil }
+                return try? await client.episodes(seriesId: seriesId, seasonId: nil).items
+            }()
+            async let like = try? client.similar(to: show, limit: 12).items
+            return await (segs, eps, like)
+        }
+        if let eps, let idx = eps.firstIndex(where: { $0.id == plan.item.id }) {
+            // Background goes round: after the last, the first again.
+            if idx + 1 < eps.count { nextEpisode = eps[idx + 1] }
+            followingEpisodes = Array(eps.dropFirst(idx + 1).prefix(12))
+            firstEpisode = eps.first
+        }
+        if let like {
             similarItems = like.filter { $0.id != show && $0.seriesId != show }
         }
-        segments = await segs
+        segments = segs
     }
 
     /// Server segments (Jellyfin 10.10+ MediaSegments, filled by a provider
@@ -788,7 +802,7 @@ final class PlayerController {
     @ObservationIgnored private var thumbnailCache: [Int: CGImage] = [:]
 
     private func loadDetails(client: JellyfinClient, plan: PlaybackPlan) async {
-        guard let full = try? await client.item(id: plan.item.id) else { return }
+        guard let full = await MetadataTraffic.asBackground({ try? await client.item(id: plan.item.id) }) else { return }
         details = full
         if trickplay == nil {
             trickplay = TrickplayProvider(item: full, mediaSourceId: plan.mediaSource.id, client: client)
@@ -873,6 +887,7 @@ final class PlayerController {
         do {
             try await engine.load(next, autoplay: !wasPaused)
         } catch {
+            engine.stop()
             phase = .failed(error.localizedDescription)
         }
     }

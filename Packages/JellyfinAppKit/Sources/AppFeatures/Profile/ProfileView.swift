@@ -43,37 +43,40 @@ final class ProfileModel {
     /// hours and genres need the played items themselves, asked for with
     /// no images and only the fields used.
     nonisolated static func computeStats(client: JellyfinClient) async -> UserStats {
-        func query(_ types: [ItemKind], _ filters: [String], limit: Int?, fields: [ItemField] = []) -> ItemQuery {
-            var q = ItemQuery(includeItemTypes: types, limit: limit)
-            q.filters = filters
-            q.fields = fields
-            q.imageTypes = []
-            return q
+        await MetadataTraffic.asBackground {
+            func query(_ types: [ItemKind], _ filters: [String], limit: Int?, fields: [ItemField] = [], count: Bool = false) -> ItemQuery {
+                var q = ItemQuery(includeItemTypes: types, sortBy: [], limit: limit)
+                q.filters = filters
+                q.fields = fields
+                q.imageTypes = []
+                q.enableTotalRecordCount = count
+                return q
+            }
+            async let movies = try? client.items(query([.movie], ["IsPlayed"], limit: 10_000, fields: [.genres]))
+            async let episodes = try? client.items(query([.episode], ["IsPlayed"], limit: 50_000))
+            async let favorites = try? client.items(query([.movie, .series, .episode], ["IsFavorite"], limit: 0, count: true))
+            async let resumable = try? client.items(query([.movie, .episode], ["IsResumable"], limit: 0, count: true))
+            async let series = try? client.items(query([.series], [], limit: 10_000, fields: [.genres]))
+
+            let playedMovies = await movies?.items ?? []
+            let playedEpisodes = await episodes?.items ?? []
+            let started = Set(playedEpisodes.compactMap(\.seriesId))
+            let startedSeries = (await series?.items ?? []).filter { started.contains($0.id) }
+
+            var genres: [String: Int] = [:]
+            for item in playedMovies + startedSeries { for g in item.genres ?? [] { genres[g, default: 0] += 1 } }
+            let ticks = (playedMovies + playedEpisodes).reduce(Int64(0)) { $0 + ($1.runTimeTicks ?? 0) }
+
+            return UserStats(
+                moviesWatched: playedMovies.count,
+                episodesWatched: playedEpisodes.count,
+                showsStarted: started.count,
+                favorites: await favorites?.totalRecordCount ?? 0,
+                inProgress: await resumable?.totalRecordCount ?? 0,
+                hoursWatched: Double(ticks) / Double(BaseItem.ticksPerSecond) / 3600,
+                topGenres: genres.sorted { $0.value > $1.value }.prefix(6).map { .init(name: $0.key, count: $0.value) }
+            )
         }
-        async let movies = try? client.items(query([.movie], ["IsPlayed"], limit: 10_000, fields: [.genres]))
-        async let episodes = try? client.items(query([.episode], ["IsPlayed"], limit: 50_000))
-        async let favorites = try? client.items(query([.movie, .series, .episode], ["IsFavorite"], limit: 0))
-        async let resumable = try? client.items(query([.movie, .episode], ["IsResumable"], limit: 0))
-        async let series = try? client.items(query([.series], [], limit: 10_000, fields: [.genres]))
-
-        let playedMovies = await movies?.items ?? []
-        let playedEpisodes = await episodes?.items ?? []
-        let started = Set(playedEpisodes.compactMap(\.seriesId))
-        let startedSeries = (await series?.items ?? []).filter { started.contains($0.id) }
-
-        var genres: [String: Int] = [:]
-        for item in playedMovies + startedSeries { for g in item.genres ?? [] { genres[g, default: 0] += 1 } }
-        let ticks = (playedMovies + playedEpisodes).reduce(Int64(0)) { $0 + ($1.runTimeTicks ?? 0) }
-
-        return UserStats(
-            moviesWatched: await movies?.totalRecordCount ?? playedMovies.count,
-            episodesWatched: await episodes?.totalRecordCount ?? playedEpisodes.count,
-            showsStarted: started.count,
-            favorites: await favorites?.totalRecordCount ?? 0,
-            inProgress: await resumable?.totalRecordCount ?? 0,
-            hoursWatched: Double(ticks) / Double(BaseItem.ticksPerSecond) / 3600,
-            topGenres: genres.sorted { $0.value > $1.value }.prefix(6).map { .init(name: $0.key, count: $0.value) }
-        )
     }
 }
 

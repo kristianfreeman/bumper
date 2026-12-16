@@ -179,8 +179,9 @@ public final class JellyfinClient: Sendable {
         let urlRequest = urlRequest(for: request)
         let (data, response): (Data, URLResponse)
         // Long waits (a request with its own long timeout: a server's
-        // events, a transcode starting) don't hold pictures back.
-        let counted = (request.timeout ?? 0) <= 15
+        // events, a transcode starting) and background work (Discover fills,
+        // counts, search indexing, prefetches) don't hold visible pictures back.
+        let counted = (request.timeout ?? 0) <= 15 && !MetadataTraffic.isBackground
         if counted { MetadataTraffic.shared.begin() }
         defer { if counted { MetadataTraffic.shared.end() } }
         do {

@@ -183,7 +183,7 @@ nonisolated final class RequestCache: Sendable {
     func request(for source: ArtworkSource, bucket: Int, client: JellyfinClient) -> ImageRequest {
         let key = Key(source: source, bucket: bucket, base: client.baseURL)
         if let hit = storage.withLock({ $0[key] }) { return hit }
-        let url = client.imageURL(itemId: source.itemId, type: source.type, tag: source.tag, options: ImageOptions(maxWidth: bucket, quality: 88))
+        let url = client.imageURL(itemId: source.itemId, type: source.type, tag: source.tag, options: ImageOptions(maxWidth: bucket, quality: 82, format: "Webp"))
         let request = ImageRequest(url: url, maxPixelSize: bucket)
         storage.withLock { cache in
             if cache.count > 4_000 { cache.removeAll(keepingCapacity: true) }

@@ -108,7 +108,7 @@ public final class NativeEngine: PlayerEngine {
         }
         // Not playing yet still loads + buffers. (preroll(atRate:) measured no
         // faster on device, and made cold starts slower.)
-        if autoplay { player.play() }
+        if autoplay { play() }
 
         Task { await self.loadAssetDetails(asset, plan: plan) }
     }

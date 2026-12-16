@@ -22,7 +22,7 @@ struct RemoteGestures: View {
 /// No Top Shelf off the TV.
 @MainActor
 enum TopShelfWriter {
-    static func update(_ sections: [BrowseSection], client: JellyfinClient, usage: [String: Double] = [:]) {}
+    static func update(_ sections: [BrowseSection], client: JellyfinClient, usage: [String: Double] = [:], views knownViews: [BaseItem]? = nil) {}
 }
 
 /// The TV's frame-rate and dynamic-range matching.

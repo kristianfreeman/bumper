@@ -9,6 +9,15 @@ import Synchronization
 public final class MetadataTraffic: Sendable {
     public static let shared = MetadataTraffic()
 
+    /// True inside background/speculative work (Discover fills, library counts,
+    /// prefetches, search index refreshes) so those requests never throttle
+    /// visible on-screen artwork in `FetchGate`.
+    @TaskLocal public static var isBackground = false
+
+    public static func asBackground<T>(_ body: () async throws -> T) async rethrows -> T {
+        try await $isBackground.withValue(true, operation: body)
+    }
+
     private struct State {
         var inFlight = 0
         var onQuiet: (@Sendable () -> Void)?

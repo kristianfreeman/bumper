@@ -47,7 +47,9 @@ public actor PlaybackReporter {
         started = true
         lastReported = .now
         do {
-            try await client.reportPlaybackStart(report(position: position, paused: false, audio: nil, subtitle: nil))
+            try await MetadataTraffic.asBackground {
+                try await client.reportPlaybackStart(report(position: position, paused: false, audio: nil, subtitle: nil))
+            }
             TraceFile.write("playstate", "start reported at \(Int(position.seconds)) s")
         } catch {
             Self.log.error("start report failed: \(error.localizedDescription, privacy: .public)")
@@ -61,7 +63,11 @@ public actor PlaybackReporter {
         guard started else { return }
         if !force, let last = lastReported, last.duration(to: .now) < .seconds(10) { return }
         lastReported = .now
-        do { try await client.reportPlaybackProgress(report(position: position, paused: paused, audio: audio, subtitle: subtitle)) }
+        do {
+            try await MetadataTraffic.asBackground {
+                try await client.reportPlaybackProgress(report(position: position, paused: paused, audio: audio, subtitle: subtitle))
+            }
+        }
         catch {
             TraceFile.write("playstate", "progress report failed at \(Int(position.seconds)) s: \(error.localizedDescription) (kept for later)")
             undelivered(position)
@@ -72,7 +78,9 @@ public actor PlaybackReporter {
         guard started else { return }
         started = false
         do {
-            try await client.reportPlaybackStopped(report(position: position, paused: true, audio: nil, subtitle: nil))
+            try await MetadataTraffic.asBackground {
+                try await client.reportPlaybackStopped(report(position: position, paused: true, audio: nil, subtitle: nil))
+            }
             TraceFile.write("playstate", "stop reported at \(Int(position.seconds)) s")
         } catch {
             TraceFile.write("playstate", "stop report failed at \(Int(position.seconds)) s: \(error.localizedDescription) (kept for later)")

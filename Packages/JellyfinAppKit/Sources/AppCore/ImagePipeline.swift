@@ -5,6 +5,9 @@ import ImageIO
 import JellyfinAPI
 import Instrumentation
 import Synchronization
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct ImageRequest: Hashable, Sendable {
     public let url: URL
@@ -60,9 +63,21 @@ public final class ImagePipeline: Sendable {
     private let inflight = Mutex<(next: UInt64, flights: [String: Flight])>((0, [:]))
     private let session = Mutex<URLSession>(ImagePipeline.makeSession(protocolClasses: []))
 
-    public init(memoryLimitBytes: Int = 192 * 1024 * 1024, diskLimitBytes: Int = 768 * 1024 * 1024) {
+    #if os(macOS)
+    public static let defaultMemoryLimitBytes = 192 * 1024 * 1024
+    #else
+    public static let defaultMemoryLimitBytes = 96 * 1024 * 1024
+    #endif
+
+    public init(memoryLimitBytes: Int = ImagePipeline.defaultMemoryLimitBytes, diskLimitBytes: Int = 768 * 1024 * 1024) {
         memory = MemoryCache(costLimit: memoryLimitBytes)
         disk = DiskCache(name: "images", limitBytes: diskLimitBytes)
+        #if canImport(UIKit)
+        let cache = memory
+        _ = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
+            cache.removeAll()
+        }
+        #endif
     }
 
     /// Mock-server injection for UI tests.
@@ -179,7 +194,7 @@ public final class ImagePipeline: Sendable {
 
     private func load(_ request: ImageRequest, urgent: Bool) async throws -> CGImage {
         let data: Data
-        if let cached = await disk.data(for: request.url.absoluteString) {
+        if let cached = await disk.data(for: request.key) {
             data = cached
         } else if let kept = kept(request.url) {
             data = kept
@@ -196,7 +211,7 @@ public final class ImagePipeline: Sendable {
                 }
                 return data
             }
-            await disk.store(data, for: request.url.absoluteString)
+            await disk.store(data, for: request.key)
         }
         // Decodes take turns (visible images first): many at once crowded
         // the A10X's three cores and the page hitched while scrolling Home.
@@ -237,7 +252,7 @@ public final class ImagePipeline: Sendable {
 /// - prefetches only when nothing on screen is waiting and no metadata is.
 actor FetchGate {
     static let shared: FetchGate = {
-        let gate = FetchGate(limit: 4, busyLimit: 1, traffic: .shared)
+        let gate = FetchGate(limit: 6, busyLimit: 2, traffic: .shared)
         MetadataTraffic.shared.whenQuiet { Task { await gate.pump() } }
         return gate
     }()
@@ -402,7 +417,7 @@ actor DiskCache {
     func store(_ data: Data, for key: String) {
         try? data.write(to: path(for: key), options: .atomic)
         writesSinceTrim += 1
-        if writesSinceTrim > 200 {
+        if writesSinceTrim > 500 {
             writesSinceTrim = 0
             trim()
         }

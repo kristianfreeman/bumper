@@ -108,6 +108,7 @@ public struct ItemQuery: Sendable, Hashable, Codable {
         var q = ItemQuery(includeItemTypes: [.movie, .series], sortBy: ["ProductionYear", "PremiereDate", "SortName"], sortOrder: .descending, limit: 300)
         q.personIds = [personId]
         q.personTypes = roles
+        q.enableTotalRecordCount = roles != nil
         return q
     }
 }
@@ -204,7 +205,7 @@ extension JellyfinClient {
             .init(name: "limit", value: String(limit)),
             .init(name: "mediaTypes", value: mediaTypes),
             .init(name: "enableTotalRecordCount", value: "false"),
-        ] + cardQuery(ItemField.hero)))
+        ] + cardQuery(ItemField.card + [.dateCreated])))
     }
 
     public func nextUp(limit: Int = 24, seriesId: String? = nil) async throws -> ItemsPage {
@@ -215,7 +216,7 @@ extension JellyfinClient {
             .init(name: "enableTotalRecordCount", value: "false"),
             .init(name: "enableResumable", value: "false"),
             .init(name: "enableRewatching", value: "false"),
-        ] + cardQuery(ItemField.hero)))
+        ] + cardQuery(ItemField.card + [.dateCreated])))
     }
 
     public func latest(parentId: String?, limit: Int = 24) async throws -> [BaseItem] {
@@ -224,7 +225,7 @@ extension JellyfinClient {
             .init(name: "parentId", value: parentId),
             .init(name: "limit", value: String(limit)),
             .init(name: "groupItems", value: "true"),
-        ] + cardQuery(ItemField.hero)))
+        ] + cardQuery(ItemField.card + [.dateCreated])))
     }
 
     /// A playlist's items, in its order.
@@ -267,6 +268,7 @@ extension JellyfinClient {
             .init(name: "userId", value: userId),
             .init(name: "parentId", value: parentId),
             .init(name: "sortBy", value: "SortName"),
+            .init(name: "enableTotalRecordCount", value: "false"),
         ]))
     }
 
@@ -556,13 +558,14 @@ extension JellyfinClient {
 public struct ImageOptions: Sendable, Hashable {
     public var maxWidth: Int?
     public var maxHeight: Int?
-    public var quality: Int = 90
-    public var format: String? = nil
+    public var quality: Int = 82
+    public var format: String? = "Webp"
 
-    public init(maxWidth: Int? = nil, maxHeight: Int? = nil, quality: Int = 90) {
+    public init(maxWidth: Int? = nil, maxHeight: Int? = nil, quality: Int = 82, format: String? = "Webp") {
         self.maxWidth = maxWidth
         self.maxHeight = maxHeight
         self.quality = quality
+        self.format = format
     }
 }
 
@@ -586,7 +589,8 @@ extension JellyfinClient {
             .init(name: "userId", value: userId),
             .init(name: "tag", value: tag),
             .init(name: "maxWidth", value: String(size)),
-            .init(name: "quality", value: "90"),
+            .init(name: "quality", value: "82"),
+            .init(name: "format", value: "Webp"),
         ])
     }
 }

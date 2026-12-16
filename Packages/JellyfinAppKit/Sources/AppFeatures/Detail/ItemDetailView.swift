@@ -44,7 +44,7 @@ final class DetailModel {
             let id = item.id
             let similarId = item.kind == .episode ? (item.seriesId ?? id) : id
             async let full = try? client.item(id: id)
-            async let similar = try? client.similar(to: similarId)
+            async let similar = MetadataTraffic.asBackground { try? await client.similar(to: similarId) }
             // A deep link (or the Top Shelf) opens a stub of unknown kind:
             // the full item says whether it's a show.
             let knownSeries = item.kind == .series
@@ -72,9 +72,11 @@ final class DetailModel {
     }
 
     private static func extras(of id: String, client: JellyfinClient) async -> ([BaseItem], [BaseItem]) {
-        async let trailers = try? client.localTrailers(itemId: id)
-        async let features = try? client.specialFeatures(itemId: id)
-        return (await trailers ?? [], Extras.shown(await features ?? []))
+        await MetadataTraffic.asBackground {
+            async let trailers = try? client.localTrailers(itemId: id)
+            async let features = try? client.specialFeatures(itemId: id)
+            return (await trailers ?? [], Extras.shown(await features ?? []))
+        }
     }
 
     /// The Trailer button's: the library's own, else (where links open) the server's link.
@@ -84,18 +86,29 @@ final class DetailModel {
     }
 
     private func loadSeries(client: JellyfinClient) async {
-        async let seasons = try? client.seasons(seriesId: item.id)
-        async let next = try? client.nextUp(limit: 1, seriesId: item.id)
-        self.seasons = await seasons?.items ?? []
-        nextUp = await next?.items.first
+        // Fetch seasons, Next Up, and episodes in parallel (episodes don't
+        // depend on seasons/Next Up — saves a full remote RTT on every show).
+        let asked = ContinuousClock.now
+        let seriesId = item.id
+        async let seasonsTask = try? client.seasons(seriesId: seriesId)
+        async let nextTask = try? client.nextUp(limit: 1, seriesId: seriesId)
+        async let episodesTask = try? client.episodes(seriesId: seriesId, seasonId: nil)
+
+        self.seasons = await seasonsTask?.items ?? []
+        nextUp = await nextTask?.items.first
         if selectedSeason == nil { selectedSeason = nextUp?.seasonId ?? self.seasons.first?.id }
-        await loadEpisodes(client: client)
+        applyEpisodes(await episodesTask?.items ?? [], asked: asked)
     }
 
     /// Every season's episodes, in one row: the season bar follows along.
     func loadEpisodes(client: JellyfinClient) async {
         let asked = ContinuousClock.now
-        episodes = (try? await client.episodes(seriesId: item.id, seasonId: nil).items) ?? []
+        let list = (try? await client.episodes(seriesId: item.id, seasonId: nil).items) ?? []
+        applyEpisodes(list, asked: asked)
+    }
+
+    private func applyEpisodes(_ list: [BaseItem], asked: ContinuousClock.Instant) {
+        episodes = list
         TraceFile.write("detail", "\(item.name ?? item.id): \(episodes.count) episodes in \(Int((ContinuousClock.now - asked) / .milliseconds(1))) ms")
         if let selectedEpisode, episodes.contains(where: { $0.id == selectedEpisode.id }) { return }
         let inSeason = episodes.filter { $0.seasonId == selectedSeason }
@@ -138,6 +151,8 @@ struct ItemDetailView: View {
     @State private var episodeScroll: String?
     /// A season jumped to: the row passing other seasons on its way doesn't move the bar.
     @State private var jumping: String?
+    /// Initial scroll to `selectedEpisode` has run: ignore earlier `onVisible` frames on mount.
+    @State private var syncedInitialScroll = false
 
     init(item: BaseItem) { _model = State(initialValue: DetailModel(item: item)) }
 
@@ -431,7 +446,7 @@ struct ItemDetailView: View {
             // Touch and the Mac: the first episode in view says which season
             // you're in (the TV says it by focus). A jump's passing seasons don't.
             CardRow(.wide, model.episodes, position: $episodeScroll, onVisible: { visible in
-                guard !Platform.isTV, let first = visible.first, let ep = model.episodes.first(where: { $0.id == first }), let season = ep.seasonId else { return }
+                guard !Platform.isTV, syncedInitialScroll, let first = visible.first, let ep = model.episodes.first(where: { $0.id == first }), let season = ep.seasonId else { return }
                 if let target = jumping { if season == target { jumping = nil }; return }
                 if season != model.selectedSeason { model.selectedSeason = season }
             }) { ep, width in
@@ -443,7 +458,14 @@ struct ItemDetailView: View {
                         if let season = ep.seasonId, season != model.selectedSeason { model.selectedSeason = season }
                     }
             }
-            .onChange(of: model.episodes.map(\.id)) { _, _ in episodeScroll = model.selectedEpisode?.id }
+            .onChange(of: model.episodes.map(\.id), initial: true) { _, ids in
+                guard !ids.isEmpty else { return }
+                if let ep = model.selectedEpisode {
+                    if ep.seasonId != model.episodes.first?.seasonId { jumping = ep.seasonId }
+                    episodeScroll = ep.id
+                }
+                syncedInitialScroll = true
+            }
         }
     }
 

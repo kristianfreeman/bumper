@@ -66,29 +66,80 @@ final class HomeModel {
     /// Everything after the first rows: genres, collections, because you
     /// watched… (each loads as it comes into view).
     let shelves = LazyShelves()
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var reloadPending = false
 
     func load(_ session: UserSession, usage: [String: Double] = [:], hidden: Set<String> = [], continueWatching: ContinueWatchingFilter = .init(),
-              collections: BaseItem? = nil) async {
+              collections: BaseItem? = nil, knownViews: [BaseItem] = [], catalog: SearchCatalog? = nil) async {
+        if isLoading {
+            reloadPending = true
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        repeat {
+            reloadPending = false
+            await performLoad(session, usage: usage, hidden: hidden, continueWatching: continueWatching,
+                              collections: collections, knownViews: knownViews, catalog: catalog)
+        } while reloadPending
+    }
+
+    private func performLoad(_ session: UserSession, usage: [String: Double], hidden: Set<String>,
+                             continueWatching: ContinueWatchingFilter, collections: BaseItem?,
+                             knownViews: [BaseItem], catalog: SearchCatalog?) async {
         let key = "home-\(session.id)"
         shelves.cacheKey = "home-lines-\(session.id)"
-        await shelves.restore()
         if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key), !cached.isEmpty {
             BlurHashCache.shared.prewarm(cached.flatMap(\.items))
             sections = cached
             LaunchClock.markFirstContent()
         }
+        await shelves.restore()
         do {
-            let fresh = try await Perf.measure("home.load", .homeLoad) { try await Self.fetch(session.client, usage: usage, hidden: hidden, continueWatching: continueWatching) }
-            BlurHashCache.shared.prewarm(fresh.flatMap(\.items))
-            if fresh != sections { sections = fresh }
-            TopShelfWriter.update(fresh, client: session.client, usage: usage)
+            // Phase 1 (critical path — 1 RTT): Continue Watching, Next Up, and
+            // library views (reused when already loaded by RootView). Paint
+            // immediately without waiting for Arrivals or Playlists.
+            let client = session.client
+            let (actNow, allViews) = try await Perf.measure("home.load", .homeLoad) {
+                async let resume = client.resumeItems(limit: 24)
+                async let nextUp = client.nextUp(limit: 24)
+                async let viewsTask: [BaseItem] = knownViews.isEmpty ? (try await client.userViews().items) : knownViews
+
+                let views = try await viewsTask
+                var rows: [BrowseSection] = []
+                let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
+                if !resumeItems.isEmpty {
+                    rows.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .poster, total: resumeItems.count))
+                }
+                let nextItems = (try? await nextUp.items) ?? []
+                if !nextItems.isEmpty {
+                    rows.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count))
+                }
+                return (rows, views)
+            }
+            if !actNow.isEmpty {
+                BlurHashCache.shared.prewarm(actNow.flatMap(\.items))
+                // Keep any already-cached Discover sections (arrivals/playlists) in place until Phase 2 finishes.
+                let merged = actNow + sections.filter { !$0.isActNow }
+                if merged != sections { sections = merged }
+                LaunchClock.markFirstContent()
+            }
             error = nil
             localNetworkBlocked = false
+
+            // Phase 2 (background — never throttles visible posters): Arrivals,
+            // Playlists, Top Shelf, and Discover shelves.
+            let secondary = await MetadataTraffic.asBackground {
+                await Self.fetchSecondary(client, views: allViews, usage: usage, hidden: hidden)
+            }
+            let fresh = actNow + secondary
+            BlurHashCache.shared.prewarm(secondary.flatMap(\.items))
+            if fresh != sections { sections = fresh }
             LaunchClock.markFirstContent()
+            TopShelfWriter.update(fresh, client: client, usage: usage, views: allViews)
             await ContentCache.shared.store(fresh, for: key)
-            let libraries = ((try? await session.client.userViews().items) ?? [])
-                .filter { ($0.collectionType == "movies" || $0.collectionType == "tvshows") && !hidden.contains($0.id) }
-            shelves.replace(await Shelves.home(libraries: libraries, collections: collections, client: session.client))
+            let libraries = allViews.filter { ($0.collectionType == "movies" || $0.collectionType == "tvshows") && !hidden.contains($0.id) }
+            shelves.replace(await Shelves.home(libraries: libraries, collections: collections, client: client, catalog: catalog))
         } catch {
             if sections.isEmpty { self.error = error.localizedDescription }
             if case .transport = error as? JellyfinError, !Platform.isTV, LocalNetworkAccess.isLocal(session.server.url) { localNetworkBlocked = true }
@@ -96,59 +147,86 @@ final class HomeModel {
         loadedOnce = true
     }
 
-    /// All home rows in parallel: total latency ≈ the slowest single request.
-    nonisolated static func fetch(_ client: JellyfinClient, usage: [String: Double] = [:], hidden: Set<String> = [],
-                                  continueWatching: ContinueWatchingFilter = .init()) async throws -> [BrowseSection] {
-        // More than a row shows: the rest is behind "View all".
-        async let resume = client.resumeItems(limit: 50)
-        async let nextUp = client.nextUp(limit: 50)
-        async let views = client.userViews()
-
-        // What's new comes from the libraries you show; Continue Watching
-        // and Next Up from all of them.
-        let libraries = LibraryOrder.ordered(try await views.items, scores: usage)
+    /// Secondary Home sections (New Episodes, New Shows, New Movies, Playlists),
+    /// sharing one Series query per TV library and fetching playlists in parallel.
+    nonisolated static func fetchSecondary(_ client: JellyfinClient, views: [BaseItem], usage: [String: Double] = [:],
+                                           hidden: Set<String> = []) async -> [BrowseSection] {
+        let libraries = LibraryOrder.ordered(views, scores: usage)
             .filter { ($0.collectionType == "movies" || $0.collectionType == "tvshows") && !hidden.contains($0.id) }
-        // What's new, by what it is: New Episodes and New Shows from each
-        // shows library, New Movies from each films one. With two libraries
-        // of a kind, the row says which ("New Shows · Anime").
-        let rows: [(lib: BaseItem, kind: ArrivalKind)] = libraries.flatMap { lib in
-            lib.collectionType == "tvshows" ? [(lib, ArrivalKind.episodes), (lib, .shows)] : [(lib, .movies)]
-        }
-        let latest = try await withThrowingTaskGroup(of: (Int, BrowseSection).self) { group in
-            for (i, row) in rows.enumerated() {
+        let playlistLibraries = views.filter { $0.collectionType == "playlists" && !hidden.contains($0.id) }
+
+        async let arrivalsSections: [BrowseSection] = withTaskGroup(of: (Int, [BrowseSection]).self) { group in
+            for (i, lib) in libraries.enumerated() {
                 group.addTask {
-                    let arrivals = (try? await Arrivals.fetch(row.kind, library: row.lib.id, client: client, limit: 20)) ?? []
-                    let sameKind = libraries.filter { $0.collectionType == row.lib.collectionType }.count > 1
-                    let title = row.kind.title + (sameKind ? " · \(row.lib.name ?? "")" : "")
-                    let id = "latest-\(row.kind == .movies ? "movies" : row.kind == .shows ? "tvshows" : "episodes")-\(row.lib.id)"
-                    var s = BrowseSection(id: id, title: title, items: arrivals.map(\.card), style: .landscape, library: row.lib.name)
-                    s.arrivals = arrivals
-                    s.arrivalsSpec = ArrivalsSpec(kind: row.kind, libraryId: row.lib.id, title: title)
+                    let sameKind = libraries.filter { $0.collectionType == lib.collectionType }.count > 1
+                    let suffix = sameKind ? " · \(lib.name ?? "")" : ""
+                    if lib.collectionType == "tvshows" {
+                        let (episodes, shows) = await Arrivals.fetchTV(library: lib.id, client: client, limit: 20)
+                        var out: [BrowseSection] = []
+                        if !episodes.isEmpty {
+                            let title = ArrivalKind.episodes.title + suffix
+                            var s = BrowseSection(id: "latest-episodes-\(lib.id)", title: title, items: episodes.map(\.card), style: .landscape, library: lib.name)
+                            s.arrivals = episodes
+                            s.arrivalsSpec = ArrivalsSpec(kind: .episodes, libraryId: lib.id, title: title)
+                            out.append(s)
+                        }
+                        if !shows.isEmpty {
+                            let title = ArrivalKind.shows.title + suffix
+                            var s = BrowseSection(id: "latest-tvshows-\(lib.id)", title: title, items: shows.map(\.card), style: .landscape, library: lib.name)
+                            s.arrivals = shows
+                            s.arrivalsSpec = ArrivalsSpec(kind: .shows, libraryId: lib.id, title: title)
+                            out.append(s)
+                        }
+                        return (i, out)
+                    } else {
+                        let movies = (try? await Arrivals.fetch(.movies, library: lib.id, client: client, limit: 20)) ?? []
+                        guard !movies.isEmpty else { return (i, []) }
+                        let title = ArrivalKind.movies.title + suffix
+                        var s = BrowseSection(id: "latest-movies-\(lib.id)", title: title, items: movies.map(\.card), style: .landscape, library: lib.name)
+                        s.arrivals = movies
+                        s.arrivalsSpec = ArrivalsSpec(kind: .movies, libraryId: lib.id, title: title)
+                        return (i, [s])
+                    }
+                }
+            }
+            var out: [(Int, [BrowseSection])] = []
+            for await r in group { out.append(r) }
+            return out.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+
+        async let playlistSections: [BrowseSection] = withTaskGroup(of: (Int, BrowseSection?).self) { group in
+            for (i, lib) in playlistLibraries.enumerated() {
+                group.addTask {
+                    let list = (try? await Playlists.list(library: lib.id, client: client)) ?? []
+                    guard !list.isEmpty else { return (i, nil) }
+                    var s = BrowseSection(id: "playlists-\(lib.id)", title: lib.name ?? "Playlists", items: list, style: .landscape, total: list.count, library: lib.name)
+                    s.subtitle = Playlists.lede(list)
+                    s.playlistsLibrary = lib
                     return (i, s)
                 }
             }
-            var out: [(Int, BrowseSection)] = []
-            for try await r in group { out.append(r) }
-            return out.sorted { $0.0 < $1.0 }.map(\.1)
+            var out: [(Int, BrowseSection?)] = []
+            for await r in group { out.append(r) }
+            return out.sorted { $0.0 < $1.0 }.compactMap(\.1)
         }
 
+        return await arrivalsSections + playlistSections
+    }
+
+    /// All home rows in parallel: total latency ≈ the slowest single request.
+    nonisolated static func fetch(_ client: JellyfinClient, usage: [String: Double] = [:], hidden: Set<String> = [],
+                                  continueWatching: ContinueWatchingFilter = .init()) async throws -> [BrowseSection] {
+        async let resume = client.resumeItems(limit: 24)
+        async let nextUp = client.nextUp(limit: 24)
+        let views = try await client.userViews().items
+        async let secondary = fetchSecondary(client, views: views, usage: usage, hidden: hidden)
+
         var sections: [BrowseSection] = []
-        // Not played lately, or removed: Settings → Keep in Continue Watching.
         let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
         if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .poster, total: resumeItems.count)) }
         let nextItems = (try? await nextUp.items) ?? []
-        // The shows' posters, big (as Continue Watching): what's next is a show, not an episode's name.
         if !nextItems.isEmpty { sections.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count)) }
-        sections += latest.filter { !$0.items.isEmpty }
-        // Playlists (video ones: music doesn't play here), after what's new.
-        for lib in (try await views.items).filter({ $0.collectionType == "playlists" && !hidden.contains($0.id) }) {
-            let list = (try? await Playlists.list(library: lib.id, client: client)) ?? []
-            guard !list.isEmpty else { continue }
-            var s = BrowseSection(id: "playlists-\(lib.id)", title: lib.name ?? "Playlists", items: list, style: .landscape, total: list.count, library: lib.name)
-            s.subtitle = Playlists.lede(list)
-            s.playlistsLibrary = lib
-            sections.append(s)
-        }
+        sections += await secondary
         return sections
     }
 }
@@ -250,7 +328,9 @@ struct HomeView: View {
             if model.sections.isEmpty && !model.loadedOnce {
                 // Rows to come, at their size: nothing moves when they arrive.
                 PageSection(nil) { WaitingCards(.poster, count: 8, row: true) }
-                PageSection("Discover") { WaitingLines(6, posters: true) }
+                if discover.isEmpty {
+                    PageSection("Discover") { WaitingLines(6, posters: true) }
+                }
             }
             if !discover.isEmpty {
                 PageSection("Discover", identifier: "home.discover") {
@@ -276,12 +356,14 @@ struct HomeView: View {
     private func reload() async {
         guard let session = app.session else { return }
         await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries,
-                         continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first)
+                         continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first,
+                         knownViews: app.libraries, catalog: app.searchIndex.snapshot)
     }
 
     private func near(_ id: String) {
         guard let client = app.session?.client else { return }
-        Task { await model.shelves.near(id, client: client) }
+        let catalog = app.searchIndex.snapshot
+        Task { await model.shelves.near(id, client: client, catalog: catalog) }
     }
 
     @ViewBuilder private var status: some View {

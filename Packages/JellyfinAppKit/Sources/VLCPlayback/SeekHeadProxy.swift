@@ -2,6 +2,7 @@ import Foundation
 import Instrumentation
 import Network
 import PlaybackCore
+import Synchronization
 
 /// MKVs VLCKit can't seek in, served to it with their SeekHead in order.
 ///
@@ -73,28 +74,58 @@ final class SeekHeadProxy: @unchecked Sendable {
 
     // MARK: Which files
 
+    private lazy var probeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 4
+        return URLSession(configuration: config)
+    }()
+
     /// Files already looked at (the server's path, without the query): the
     /// fix, or none. A reopen or a second play doesn't ask again.
-    private var checked: [String: MatroskaSeekHead.Fix?] = [:]
+    private let checked = Mutex<[String: MatroskaSeekHead.Fix?]>([:])
 
     /// The URL VLCKit should open for an MKV at `upstream`: the proxy's, when
     /// the file needs its SeekHead fixed; else `upstream` itself. One small
-    /// read of the file's start (4 KB, once per file); if that fails, the
-    /// file plays as it is.
+    /// read of the file's start (4 KB, once per file); if that fails or the
+    /// server ignores Range, the file plays as it is.
     func served(_ upstream: URL) async -> URL {
         let key = upstream.path()
-        let known = queue.sync { checked[key] }
+        let known = checked.withLock { $0[key] }
         let fix: MatroskaSeekHead.Fix?
         if let known { fix = known } else {
-            var request = URLRequest(url: upstream, timeoutInterval: 5)
-            request.setValue("bytes=0-\(MatroskaSeekHead.headLength - 1)", forHTTPHeaderField: "Range")
-            guard let (head, _) = try? await URLSession.shared.data(for: request) else { return upstream }
+            guard let head = await fetchHead(upstream) else { return upstream }
             fix = MatroskaSeekHead.fix(head: head)
-            queue.sync { checked[key] = .some(fix) }
+            checked.withLock { $0[key] = .some(fix) }
         }
         guard let fix, let url = try? url(for: upstream, fix: fix) else { return upstream }
         TraceFile.write("vlc", "MKV lists its index before its tracks (VLCKit couldn't seek): served with them in order, through 127.0.0.1")
         return url
+    }
+
+    /// Reads at most `MatroskaSeekHead.headLength` bytes via Range request.
+    /// Streams and caps the read so a server/proxy that ignores Range (returning
+    /// 200 OK with a multi-GB file) can never hang or OOM the app.
+    private func fetchHead(_ upstream: URL) async -> Data? {
+        var request = URLRequest(url: upstream, timeoutInterval: 3)
+        request.setValue("bytes=0-\(MatroskaSeekHead.headLength - 1)", forHTTPHeaderField: "Range")
+        guard let (bytes, response) = try? await probeSession.bytes(for: request),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 206 || (http.statusCode == 200 && http.expectedContentLength > 0 && http.expectedContentLength <= MatroskaSeekHead.headLength)
+        else { return nil }
+        var head = Data()
+        head.reserveCapacity(MatroskaSeekHead.headLength)
+        do {
+            for try await byte in bytes {
+                head.append(byte)
+                if head.count >= MatroskaSeekHead.headLength { break }
+            }
+        } catch {
+            if head.isEmpty { return nil }
+        }
+        return head.isEmpty ? nil : head
     }
 
     // MARK: One request per connection
@@ -138,6 +169,7 @@ final class SeekHeadProxy: @unchecked Sendable {
         var inFlight = 0
         var held = false
         var answered = false
+        var cancelled = false
 
         init(connection: NWConnection, file: (upstream: URL, fix: MatroskaSeekHead.Fix), method: String, range: String?, session: URLSession) {
             self.connection = connection
@@ -157,15 +189,18 @@ final class SeekHeadProxy: @unchecked Sendable {
             // VLCKit hung up (a seek opens a new one): stop reading for it.
             connection.stateUpdateHandler = { [weak self] state in
                 switch state {
-                case .failed, .cancelled: self?.task?.cancel()
+                case .failed, .cancelled:
+                    self?.cancelled = true
+                    self?.task?.cancel()
                 default: break
                 }
             }
             task.resume()
         }
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse) async -> URLSession.ResponseDisposition {
-            guard let http = response as? HTTPURLResponse else { return .cancel }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard !cancelled, let http = response as? HTTPURLResponse else { completionHandler(.cancel); return }
             answered = true
             var head = "HTTP/1.1 \(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode).capitalized)\r\n"
             for name in ["Content-Length", "Content-Range", "Content-Type", "Accept-Ranges", "Last-Modified", "ETag"] {
@@ -178,23 +213,26 @@ final class SeekHeadProxy: @unchecked Sendable {
                 offset = start
             }
             connection.send(content: Data(head.utf8), completion: .idempotent)
-            return .allow
+            completionHandler(.allow)
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !cancelled else { dataTask.cancel(); return }
             var chunk = data
             MatroskaSeekHead.apply(file.fix, to: &chunk, at: offset)
-            offset += chunk.count
-            inFlight += chunk.count
-            if inFlight > 8 << 20, !held { held = true; dataTask.suspend() }
+            let count = chunk.count
+            offset += count
+            inFlight += count
+            if inFlight > 2 << 20, !held { held = true; dataTask.suspend() }
             connection.send(content: chunk, completion: .contentProcessed { [weak self] _ in
                 guard let self else { return }
-                inFlight -= chunk.count
-                if held, inFlight < 2 << 20 { held = false; task?.resume() }
+                inFlight -= count
+                if held, !cancelled, inFlight < 512 << 10 { held = false; task?.resume() }
             })
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            guard !cancelled else { return }
             if !answered {
                 connection.send(content: Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .idempotent)
             }

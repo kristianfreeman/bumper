@@ -60,13 +60,15 @@ final class ThemeMusic {
     /// which is where Infuse/Plex get theirs. Most Jellyfin libraries have no
     /// local themes, so without the fallback most shows would be silent.
     static func themeURL(for item: BaseItem, client: JellyfinClient, online: Bool) async -> URL? {
-        if let song = try? await client.themeSongs(itemId: item.id).first {
-            log.info("Theme music from server: \(song.id, privacy: .public)")
-            return client.universalAudioURL(itemId: song.id)
+        await MetadataTraffic.asBackground {
+            if let song = try? await client.themeSongs(itemId: item.id).first {
+                log.info("Theme music from server: \(song.id, privacy: .public)")
+                return client.universalAudioURL(itemId: song.id)
+            }
+            guard online, item.kind != .movie, let tvdb = await seriesTvdbId(item, client: client) else { return nil }
+            log.info("Theme music from Plex archive: tvdb \(tvdb, privacy: .public)")
+            return URL(string: "https://tvthemes.plexapp.com/\(tvdb).mp3")
         }
-        guard online, item.kind != .movie, let tvdb = await seriesTvdbId(item, client: client) else { return nil }
-        log.info("Theme music from Plex archive: tvdb \(tvdb, privacy: .public)")
-        return URL(string: "https://tvthemes.plexapp.com/\(tvdb).mp3")
     }
 
     private static func seriesTvdbId(_ item: BaseItem, client: JellyfinClient) async -> String? {

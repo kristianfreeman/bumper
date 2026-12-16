@@ -27,21 +27,24 @@ final class PersonModel {
         TraceFile.write("person", "\(personId): \(self.items.count) titles, \(self.counts)")
     }
 
-    /// One count per role, nothing fetched but the number.
+    /// One count per role, nothing fetched but the number. Runs in background
+    /// traffic so it never throttles the person's photo or filmography posters.
     nonisolated private static func counts(personId: String, client: JellyfinClient) async -> [String: Int] {
-        await withTaskGroup(of: (String, Int?).self) { group in
-            for role in PersonWords.roles {
-                group.addTask {
-                    var q = ItemQuery.filmography(personId: personId, roles: role.types)
-                    q.limit = 0
-                    q.fields = []
-                    q.imageTypes = []
-                    return (role.word, try? await client.items(q).totalRecordCount)
+        await MetadataTraffic.asBackground {
+            await withTaskGroup(of: (String, Int?).self) { group in
+                for role in PersonWords.roles {
+                    group.addTask {
+                        var q = ItemQuery.filmography(personId: personId, roles: role.types)
+                        q.limit = 0
+                        q.fields = []
+                        q.imageTypes = []
+                        return (role.word, try? await client.items(q).totalRecordCount)
+                    }
                 }
+                var out: [String: Int] = [:]
+                for await (word, n) in group { if let n { out[word] = n } }
+                return out
             }
-            var out: [String: Int] = [:]
-            for await (word, n) in group { if let n { out[word] = n } }
-            return out
         }
     }
 }

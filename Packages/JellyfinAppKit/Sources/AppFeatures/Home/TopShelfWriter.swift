@@ -15,18 +15,24 @@ enum TopShelfWriter {
     static let rowLength = 6
     private static var reloadedThisLaunch = false
 
-    static func update(_ sections: [BrowseSection], client: JellyfinClient, usage: [String: Double] = [:]) {
+    static func update(_ sections: [BrowseSection], client: JellyfinClient, usage: [String: Double] = [:], views knownViews: [BaseItem]? = nil) {
         // Mock runs (tests, device benchmarks) leave the real shelf alone.
         let args = ProcessInfo.processInfo.arguments
         guard !args.contains("-mock") || args.contains("-writeTopShelf") else { return }
         Task {
-            var views = LibraryOrder.ordered((try? await client.userViews().items) ?? [], scores: usage)
-            // A books library gets a tile only when it holds audiobooks (as in the sidebar).
-            for view in views where view.collectionType == "books" {
-                var q = ItemQuery(parentId: view.id, includeItemTypes: [.audioBook], limit: 1)
-                q.fields = []
-                let page = try? await client.items(q)
-                if (page?.totalRecordCount ?? 0) == 0 && (page?.items.isEmpty ?? true) { views.removeAll { $0.id == view.id } }
+            let views: [BaseItem] = await MetadataTraffic.asBackground {
+                let rawViews: [BaseItem]
+                if let knownViews { rawViews = knownViews } else { rawViews = (try? await client.userViews().items) ?? [] }
+                var views = LibraryOrder.ordered(rawViews, scores: usage)
+                // A books library gets a tile only when it holds audiobooks (as in the sidebar).
+                for view in views where view.collectionType == "books" {
+                    var q = ItemQuery(parentId: view.id, includeItemTypes: [.audioBook], limit: 1)
+                    q.fields = []
+                    q.enableTotalRecordCount = false
+                    let page = try? await client.items(q)
+                    if page?.items.isEmpty ?? true { views.removeAll { $0.id == view.id } }
+                }
+                return views
             }
             write(sections, views: views, client: client)
         }

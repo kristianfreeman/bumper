@@ -12,67 +12,48 @@ final class MusicLibraryModel {
     private(set) var sections: [BrowseSection] = []
     private(set) var lede: String?
 
+    nonisolated private struct CachedMusic: Codable, Sendable {
+        let sections: [BrowseSection]
+        let lede: String?
+    }
+
     func load(library: BaseItem, client: JellyfinClient, downloads: DownloadStore? = nil) async {
         let id = library.id
-        func albums(_ sort: [String], _ order: ItemSortOrder = .ascending, limit: Int = 24, genre: String? = nil) -> ItemQuery {
-            var q = ItemQuery(parentId: id, includeItemTypes: [.musicAlbum], sortBy: sort, sortOrder: order, limit: limit)
-            if let genre { q.genres = [genre] }
-            return q
+        let cacheKey = "music-home-\(id)"
+        if sections.isEmpty, let cached = await ContentCache.shared.value(CachedMusic.self, for: cacheKey) {
+            sections = cached.sections
+            lede = cached.lede
         }
-        async let recent = try? client.items(albums(["DateCreated", "SortName"], .descending))
-        async let all = try? client.items(albums(["SortName"], limit: 60))
-        async let artists = try? client.albumArtists(parentId: id, limit: 60)
-        async let played = try? client.items({
-            var q = ItemQuery(parentId: id, includeItemTypes: [.audio], sortBy: ["DatePlayed"], sortOrder: .descending, limit: 60)
-            q.filters = ["IsPlayed"]
-            return q
-        }())
-        async let genres = try? client.genres(parentId: id)
-        let (recentPage, allPage, artistPage, playedPage, genrePage) = await (recent, all, artists, played, genres)
+
+        // Only what MusicLibraryView actually renders: 12 recently added albums
+        // and the library's album/artist counts (limit: 0) for the lede.
+        var recentQ = ItemQuery(parentId: id, includeItemTypes: [.musicAlbum], sortBy: ["DateCreated", "SortName"], sortOrder: .descending, limit: 12)
+        recentQ.enableTotalRecordCount = false
+        var albumCountQ = ItemQuery(parentId: id, includeItemTypes: [.musicAlbum], sortBy: [], limit: 0)
+        albumCountQ.fields = []
+        albumCountQ.imageTypes = []
+
+        async let recent = try? client.items(recentQ)
+        async let albumCount = MetadataTraffic.asBackground { try? await client.items(albumCountQ).totalRecordCount }
+        async let artistCount = MetadataTraffic.asBackground { try? await client.albumArtists(parentId: id, limit: 0).totalRecordCount }
+        let (recentPage, albumsTotal, artistsTotal) = await (recent, albumCount, artistCount)
 
         var out: [BrowseSection] = []
         let name = library.name ?? "Music"
-        // What's on this device first: it plays anywhere, signal or not.
         let saved = Self.albums(of: downloads?.songs ?? [])
         if !saved.isEmpty {
             out.append(BrowseSection(id: "downloaded", title: "Downloaded", items: saved, style: .square,
                                      subtitle: "\(saved.count) album\(saved.count == 1 ? "" : "s"), to play with no connection."))
         }
-        // Albums played lately, from the songs played lately.
-        let lately = Self.albums(of: playedPage?.items ?? [])
-        if !lately.isEmpty {
-            out.append(BrowseSection(id: "played", title: "Played recently", items: lately, style: .square, subtitle: lately.first?.name.map { "Last, \($0)." }))
-        }
         if let recent = recentPage?.items, !recent.isEmpty {
             out.append(BrowseSection(id: "recent", title: "Recently added", items: recent, style: .square, subtitle: recent.first?.name.map { "Most recently, \($0)." }))
         }
-        if let page = artistPage, !page.items.isEmpty {
-            out.append(BrowseSection(id: "artists", title: "Artists", items: page.items, style: .square, subtitle: "A to Z.", total: page.totalRecordCount,
-                                     musicGrid: page.totalRecordCount > page.items.count ? MusicGrid(title: "Artists", kind: .artists, libraryId: id) : nil))
-        }
-        if let page = allPage, !page.items.isEmpty {
-            out.append(BrowseSection(id: "albums", title: "Albums", items: page.items, style: .square, subtitle: "A to Z.", total: page.totalRecordCount,
-                                     musicGrid: page.totalRecordCount > page.items.count ? MusicGrid(title: "Albums", kind: .albums, libraryId: id) : nil))
-        }
-        // The biggest genres, a row each.
-        let top = Array((genrePage?.items ?? []).prefix(5))
-        let genreRows = await withTaskGroup(of: (Int, BrowseSection?).self) { group in
-            for (i, genre) in top.enumerated() {
-                guard let g = genre.name, let title = MusicGenre.name(g) else { continue }
-                group.addTask {
-                    guard let page = try? await client.items(albums(["Random"], genre: g)), page.items.count >= 3 else { return (i, nil) }
-                    return (i, BrowseSection(id: "genre-\(g)", title: title, items: page.items, style: .square, total: page.totalRecordCount,
-                                             musicGrid: page.totalRecordCount > page.items.count ? MusicGrid(title: title, kind: .albums, libraryId: id, genre: g) : nil))
-                }
-            }
-            var rows: [(Int, BrowseSection?)] = []
-            for await row in group { rows.append(row) }
-            return rows.sorted { $0.0 < $1.0 }.compactMap(\.1)
-        }
-        out += genreRows
-        let albumCount = allPage?.totalRecordCount ?? 0, artistCount = artistPage?.totalRecordCount ?? 0
-        lede = albumCount == 0 ? "Nothing in \(name) yet." : "\(albumCount.formatted()) album\(albumCount == 1 ? "" : "s") by \(artistCount.formatted()) artist\(artistCount == 1 ? "" : "s")."
+        let nAlbums = albumsTotal ?? recentPage?.items.count ?? 0
+        let nArtists = artistsTotal ?? 0
+        let nextLede = nAlbums == 0 ? "Nothing in \(name) yet." : "\(nAlbums.formatted()) album\(nAlbums == 1 ? "" : "s") by \(nArtists.formatted()) artist\(nArtists == 1 ? "" : "s")."
         sections = out
+        lede = nextLede
+        await ContentCache.shared.store(CachedMusic(sections: out, lede: nextLede), for: cacheKey)
     }
 
     /// An album as its saved songs describe it: name, artist, year, genres

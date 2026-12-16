@@ -1,3 +1,5 @@
+import AppCore
+import DesignSystem
 import Foundation
 import JellyfinAPI
 import JellyfinMocks
@@ -41,5 +43,33 @@ struct ShelvesTests {
         shelves.replace(shelves.sections + [Shelves.shelf("empty", "Nothing", subtitle: nil, nothing)])
         await shelves.near("empty", client: client)
         #expect(!shelves.sections.contains { $0.id == "empty" })
+    }
+
+    @Test func localSearchCatalogFillsGenresAndDiscoverPreviewsInstantly() async throws {
+        let client = Self.client()
+        let catalog = SearchCatalog(items: MockCatalog.shared.movies + MockCatalog.shared.series)
+        let movies = try #require(MockCatalog.shared.views.first { $0.collectionType == "movies" })
+        let rows = await Shelves.library(movies, collections: nil, client: client, catalog: catalog)
+        let genre = try #require(rows.first { $0.id.hasPrefix("genre-") })
+        #expect((genre.total ?? 0) > 0)
+
+        let shelves = LazyShelves()
+        shelves.replace(rows)
+        await shelves.near(genre.id, client: client, catalog: catalog)
+        let filled = try #require(shelves.sections.first { $0.id == genre.id })
+        #expect(!filled.items.isEmpty)
+        #expect(filled.items.count <= Shelves.rowLimit)
+        #expect(filled.subtitle?.first?.isNumber == true, "line: \(filled.subtitle ?? "nil")")
+    }
+
+    @Test func detailPrefetcherMatchesBackdropKeyAndUsesWebp() throws {
+        let client = Self.client()
+        let movie = try #require(MockCatalog.shared.movies.first { ArtworkSource.resolve($0, .backdrop) != nil })
+        let prefetched = DetailPrefetcher.imageRequests(for: movie, client: client, displayScale: 2)
+        let expectedBackdrop = try #require(ArtworkSource.resolve(movie, .backdrop)?.request(client: client, pixelWidth: 1920))
+        #expect(prefetched.contains { $0.key == expectedBackdrop.key })
+        let query = URLComponents(url: expectedBackdrop.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(query.first { $0.name == "format" }?.value == "Webp")
+        #expect(query.first { $0.name == "quality" }?.value == "82")
     }
 }
