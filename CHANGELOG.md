@@ -5,9 +5,9 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
-## 0.6.1
+## 0.7.1
 
-Faster everywhere — especially over the internet — plus reliable remote playback and instant fuzzy search.
+Faster everywhere — especially over the internet — plus reliable remote playback.
 
 Remote performance and loading
 - Home paints Continue Watching and Next Up as soon as the first request returns, instead of waiting for New Movies, New Episodes, New Shows and Playlists behind it.
@@ -22,6 +22,10 @@ Remote playback
 - Made the MKV SeekHead probe stream-bounded and 4 s-capped so a remote proxy that ignores Range headers can never buffer a multi-gigabyte file into RAM or OOM the app, and fixed a delegate concurrency race in the local relay.
 - Stopped pre-opening paused VLC streams remotely on focus and stopped forcing `:start-paused` on iPhone, iPad and Mac where no TV HDMI mode switch is needed.
 - Stopped VLC teardown from blocking the main thread on stalled remote sockets (preventing watchdog crashes on timeout or exit), and reduced decoded-image memory caps on iOS/tvOS with automatic clearing under memory pressure.
+
+## 0.7.0
+
+Instant, forgiving search across all of your libraries, on Apple TV, iPhone, iPad and Mac.
 
 Search
 - Your library is indexed on the device, so titles appear as you type instead of waiting on the server.
