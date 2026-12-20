@@ -235,4 +235,56 @@ public struct PlaybackPlanner: Sendable {
             reasons: decision.reasons
         )
     }
+
+    /// Requests an HLS transcode/remux for `AVPlayer` explicitly (used as an
+    /// automatic fallback when remote VLC direct play fails or times out).
+    public func planTranscode(
+        item: BaseItem,
+        client: JellyfinClient,
+        startPosition: Duration?,
+        mediaSourceId: String? = nil,
+        audioIndex: Int? = nil,
+        subtitleIndex: Int? = nil,
+        reason: String
+    ) async throws -> PlaybackPlan {
+        guard allowsTranscoding else { throw PlanError.needsTranscoding(reason) }
+        let startPosition = Self.usableStart(startPosition, runtime: item.runtime)
+        var request = PlaybackInfoRequest(
+            userId: client.userId,
+            deviceProfile: DeviceProfileBuilder(capabilities: capabilities, maxBitrate: maxBitrate).nativeProfile()
+        )
+        request.maxStreamingBitrate = maxBitrate
+        request.enableDirectPlay = false
+        request.enableTranscoding = true
+        request.mediaSourceId = mediaSourceId
+        request.audioStreamIndex = audioIndex
+        request.subtitleStreamIndex = subtitleIndex
+        request.startTimeTicks = startPosition?.ticks
+
+        let info = try await Perf.measure("playback.info", .playbackInfo) {
+            try await client.playbackInfo(itemId: item.id, request: request)
+        }
+        if let code = info.errorCode { throw PlanError.server(code) }
+        guard let source = info.mediaSources.first(where: { $0.id == mediaSourceId }) ?? info.mediaSources.first,
+              let path = source.transcodingUrl,
+              let url = client.absoluteURL(serverRelative: path) else {
+            throw PlanError.server("NoCompatibleStream")
+        }
+        var reasons = [reason]
+        if path.localizedCaseInsensitiveContains("videocodec=copy") || path.localizedCaseInsensitiveContains("copy") {
+            reasons.append("Server remux (no re-encode)")
+        }
+        return PlaybackPlan(
+            item: item,
+            mediaSource: source,
+            url: url,
+            engine: .native,
+            method: .transcode,
+            playSessionId: info.playSessionId,
+            startPosition: startPosition ?? .zero,
+            audioStreamIndex: audioIndex ?? source.defaultAudioStreamIndex,
+            subtitleStreamIndex: subtitleIndex ?? source.defaultSubtitleStreamIndex,
+            reasons: reasons
+        )
+    }
 }

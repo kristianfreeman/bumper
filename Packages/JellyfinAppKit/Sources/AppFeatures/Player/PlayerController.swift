@@ -68,6 +68,10 @@ final class PlayerController {
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private let totalSpan = Span("playback.tapToFrame")
     @ObservationIgnored private let openedAt = ContinuousClock.now
+    @ObservationIgnored private var engineLoadedAt: ContinuousClock.Instant?
+    /// Already fell back from remote direct play to server HLS: never bounce
+    /// back to raw VLC direct play.
+    @ObservationIgnored private var fellBackToTranscode = false
     private static let log = Perf.logger("player")
 
     init(request: PlaybackRequest, app: AppModel) {
@@ -119,8 +123,8 @@ final class PlayerController {
         }
         do {
             let matching = app.settings.matchContent
-            let plan: PlaybackPlan
-            let engine: any PlayerEngine
+            var plan: PlaybackPlan
+            var engine: any PlayerEngine
             let alreadyPlaying: Bool
             if let ready = await app.takePrepared(for: request) {
                 // Opened and buffered while Play had focus: nothing left but to start.
@@ -144,8 +148,8 @@ final class PlayerController {
                     // Downloaded: the same player, from the file on this device.
                     plan = app.planner.localPlan(item: request.item, source: source, file: file, startPosition: start,
                                                  audioIndex: request.audioIndex, subtitleIndex: request.subtitleIndex == -1 ? nil : request.subtitleIndex)
-                } else if let prewarmed = app.takePrewarmedPlan(for: request) {
-                    plan = try await prewarmed.value
+                } else if let prewarmed = app.takePrewarmedPlan(for: request), let ready = try? await prewarmed.value {
+                    plan = ready
                 } else {
                     plan = try await app.planner.plan(
                         item: request.item, client: client, startPosition: start,
@@ -160,18 +164,45 @@ final class PlayerController {
                 engine = app.makeEngine(plan.engine)
                 self.engine = engine
                 // Only hold on `:start-paused` when overlapping with a real TV
-                // HDMI mode switch; everywhere else start playing immediately
-                // so remote VLC streams never stall waiting for `.paused`.
+                // HDMI mode switch on LAN; over the internet (or when tvOS
+                // Match Content is off) start playing immediately so remote VLC
+                // streams never stall waiting for `.paused`.
                 #if os(tvOS)
                 let holdForModeSwitch = matching
+                    && (DisplayModeManager.matchingEnabled || DisplayModeManager.simulatedSwitch != nil)
+                    && plan.url.isOnLocalNetwork
                 #else
                 let holdForModeSwitch = false
                 #endif
-                async let modeSwitch: Void = holdForModeSwitch ? DisplayModeManager.waitForSwitch() : ()
-                try await engine.load(plan, autoplay: !holdForModeSwitch)
-                await modeSwitch
-                alreadyPlaying = !holdForModeSwitch
+                do {
+                    async let modeSwitch: Void = holdForModeSwitch ? DisplayModeManager.waitForSwitch() : ()
+                    try await engine.load(plan, autoplay: !holdForModeSwitch)
+                    await modeSwitch
+                    alreadyPlaying = !holdForModeSwitch
+                } catch let directError where engine.kind == .vlc && plan.method == .directPlay && !plan.url.isOnLocalNetwork && app.planner.allowsTranscoding {
+                    TraceFile.write("player", "remote direct play failed (\(directError.localizedDescription)): trying server HLS")
+                    engine.stop()
+                    guard let hlsPlan = try? await app.planner.planTranscode(
+                        item: plan.item, client: client,
+                        startPosition: plan.startPosition > .zero ? plan.startPosition : nil,
+                        mediaSourceId: plan.mediaSource.id, audioIndex: plan.audioStreamIndex,
+                        subtitleIndex: plan.subtitleStreamIndex,
+                        reason: "Remote direct play failed: \(directError.localizedDescription)"
+                    ) else {
+                        throw directError
+                    }
+                    plan = hlsPlan
+                    self.plan = hlsPlan
+                    let native = app.makeEngine(.native)
+                    engine = native
+                    self.engine = native
+                    fellBackToTranscode = true
+                    TraceFile.write("player", "Plan fallback: native transcode — \(hlsPlan.url.path())")
+                    try await native.load(hlsPlan, autoplay: true)
+                    alreadyPlaying = true
+                }
             }
+            engineLoadedAt = .now
             attachPictureInPicture(engine)
             if !alreadyPlaying { engine.play() }
             phase = .playing
@@ -297,14 +328,20 @@ final class PlayerController {
                     await self.switchToVLC(reason: "AVPlayer error: \(message)")
                     continue
                 }
-                // The server's conversion with nothing to show after 12 s
-                // (a NAS that can't convert: it trickles, or sends nothing,
-                // and AVPlayer waits on it for ever): the file itself instead.
+                // The server's conversion with nothing to show after 12 s on LAN
+                // (20 s remotely) (a NAS that can't convert: it trickles, or sends
+                // nothing, and AVPlayer waits on it for ever): the file itself
+                // instead — unless we already fell back from remote direct play or
+                // the user explicitly capped bitrate.
                 // The playhead, not "starting": AVPlayer says it's moving before it has a frame.
                 if engine.kind == .native, let plan = self.plan, plan.method == .transcode, !plan.mediaSource.isDiscImage,
-                   engine.status != .paused, engine.playheadNow < plan.startPosition + .seconds(1), self.openedAt.duration(to: .now) > .seconds(12) {
-                    await self.switchToVLC(reason: "nothing from the server's conversion in 12 s")
-                    continue
+                   !self.fellBackToTranscode, self.app.settings.maxBitrate == nil,
+                   engine.status != .paused, engine.playheadNow < plan.startPosition + .seconds(1) {
+                    let limit: Duration = plan.url.isOnLocalNetwork ? .seconds(12) : .seconds(20)
+                    if (self.engineLoadedAt ?? self.openedAt).duration(to: .now) > limit {
+                        await self.switchToVLC(reason: "nothing from the server's conversion in \(Int(limit.seconds)) s")
+                        continue
+                    }
                 }
                 // VLCKit stuck (a stop that never finished, an error): once, a
                 // fresh player from where it was, rather than a dead screen.

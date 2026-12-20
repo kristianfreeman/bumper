@@ -80,6 +80,7 @@ let package = Package(
         .testTarget(name: "JellyfinAPITests", dependencies: ["JellyfinAPI", "JellyfinMocks"], swiftSettings: modernSwift),
         .testTarget(name: "AppCoreTests", dependencies: ["AppCore", "JellyfinMocks"], swiftSettings: modernSwift),
         .testTarget(name: "PlaybackCoreTests", dependencies: ["PlaybackCore"], swiftSettings: modernSwift),
+        .testTarget(name: "VLCPlaybackTests", dependencies: ["VLCPlayback", "PlaybackCore", "JellyfinAPI"], swiftSettings: modernSwift),
         .testTarget(name: "InstrumentationTests", dependencies: ["Instrumentation"], swiftSettings: modernSwift),
         .testTarget(name: "CompanionTests", dependencies: ["Companion"], swiftSettings: modernSwift),
         .testTarget(name: "TopShelfTests", dependencies: ["TopShelf"], swiftSettings: modernSwift),

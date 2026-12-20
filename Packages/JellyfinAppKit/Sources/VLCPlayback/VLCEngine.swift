@@ -50,10 +50,16 @@ public final class VLCEngine: PlayerEngine {
     @ObservationIgnored private let surface: VLCSurface
     @ObservationIgnored private let events = Events()
     @ObservationIgnored private var plan: PlaybackPlan?
+    /// URL VLCKit actually opened (the `127.0.0.1` proxy URL for remote
+    /// streams and patched MKVs, else `plan.url`).
+    @ObservationIgnored private var servedURL: URL?
     @ObservationIgnored private var firstFrameSpan: Span?
     @ObservationIgnored private var loggedBadClock = false
     @ObservationIgnored private var heldAtStart = false
     @ObservationIgnored private var started: CheckedContinuation<Void, any Error>?
+    @ObservationIgnored private var sawOpening = false
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var lastBuffering: Float = 0
     @ObservationIgnored private var seekWaiter: (target: Duration, continuation: CheckedContinuation<Void, Never>)?
     @ObservationIgnored private var hasPlayed = false
     /// Stopped on purpose, to open the item again (not its end).
@@ -265,9 +271,21 @@ public final class VLCEngine: PlayerEngine {
         }
         selectedAudioTrack = plan.selectedAudio?.index
 
-        // An MKV whose index VLCKit would throw away: through the proxy that fixes it.
-        let url = Self.isMatroska(plan.mediaSource.container) && plan.method == .directPlay && plan.url.scheme?.hasPrefix("http") == true
-            ? await SeekHeadProxy.shared.served(plan.url) : plan.url
+        // Remote HTTP(S) streams always go through the local URLSession proxy
+        // (TLS 1.3, HTTP/2 & HTTP/3, Happy Eyeballs, warm connection reuse,
+        // inline MKV SeekHead fixing with zero extra probe round-trip). On LAN,
+        // only MKVs whose SeekHead lists Cues before Tracks use the proxy.
+        let remote = !plan.url.isOnLocalNetwork
+        let isMatroska = Self.isMatroska(plan.mediaSource.container)
+        let isHTTP = plan.url.scheme?.hasPrefix("http") == true
+        let isHLS = plan.url.pathExtension.lowercased() == "m3u8"
+        let url: URL
+        if isHTTP && !isHLS && (remote || (isMatroska && plan.method == .directPlay)) {
+            url = await SeekHeadProxy.shared.served(plan.url, isMatroska: isMatroska)
+        } else {
+            url = plan.url
+        }
+        servedURL = url
         guard let player, let media = VLCMedia(url: url) else { throw VLCEngineError.cannotOpen }
         // On the chosen audio track, with no subtitle until the player
         // selects one. (No `:start-time`: VLC 4 makes it the clip's in-point,
@@ -275,11 +293,12 @@ public final class VLCEngine: PlayerEngine {
         // it. A seek right after play() starts there instead.)
         if let index = plan.audioStreamIndex, let n = audioOrder(of: index) { media.addOption(":audio-track=\(n)") }
         media.addOption(":sub-track=-1")
-        // Half a second ahead is plenty on the home network. Over the
-        // internet (your family, on your server) the stream arrives in fits:
-        // three seconds rides it out without making initial startup drag.
-        let remote = !plan.url.isOnLocalNetwork
-        media.addOption(":network-caching=\(remote ? 3000 : 500)")
+        // Half a second ahead is plenty on the home network. Over the internet
+        // the URLSession proxy buffers up to 8 MiB ahead of VLC, so 1.5 s of
+        // PTS caching starts twice as fast as 3 s while still absorbing jitter.
+        media.addOption(":network-caching=\(remote ? 1500 : 500)")
+        // Auto-reconnect on unexpected EOF mid-stream over WAN (Range resume).
+        if remote { media.addOption(":http-reconnect") }
         // The clock runs on the system clock, not the audio output: after a
         // seek VLC otherwise waits ~1 s for the audio output to restart before
         // the picture moves (measured on an Apple TV 4K: ±10 s skip 1.9 s →
@@ -297,18 +316,16 @@ public final class VLCEngine: PlayerEngine {
         AudioSessionReport.write("opening")
         // Read ahead further and treat forward seeks within it as reads, not
         // new HTTP requests: ±10 s skips 0.96 → 0.70 s on an Apple TV 4K.
-        // Over the internet, keep the prefetch buffer modest (32 MiB instead of
-        // 128 MiB, which pressured jetsam alongside 4K decode) and keep the
-        // linear-seek threshold small (1 MiB instead of 64 MiB — linearly
-        // downloading 64 MiB over WAN instead of issuing an HTTP Range request
-        // stalled remote starts and seeks for tens of seconds).
+        // Over the internet, keep VLC's own prefetch modest (16 MiB on top of
+        // the proxy's 8 MiB read-ahead) and issue Range requests promptly for
+        // forward seeks past 512 KiB (reusing URLSession's warm connection).
         #if os(iOS)
         let lanPrefetchKiB = 32768                               // 32 MiB on phone/iPad
         #else
         let lanPrefetchKiB = 65536                               // 64 MiB on TV/Mac
         #endif
-        media.addOption(":prefetch-buffer-size=\(remote ? 32768 : lanPrefetchKiB)")
-        media.addOption(":prefetch-seek-threshold=\(remote ? 1048576 : 16777216)")
+        media.addOption(":prefetch-buffer-size=\(remote ? 16384 : lanPrefetchKiB)")
+        media.addOption(":prefetch-seek-threshold=\(remote ? 524288 : 16777216)")
         // MKV: seek with the file's Cues. VLC's default MKV demuxer treats
         // them as unconfirmed and, over HTTP (no fast seek to check them),
         // seeks from the first cluster instead — reading everything up to a
@@ -345,6 +362,10 @@ public final class VLCEngine: PlayerEngine {
         if !autoplay { media.addOption(":start-paused") }
         startsPaused = !autoplay
         heldAtStart = !autoplay
+        loadGeneration += 1
+        let generation = loadGeneration
+        sawOpening = false
+        lastBuffering = 0
         player.media = media
 
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
@@ -358,7 +379,10 @@ public final class VLCEngine: PlayerEngine {
             }
             Task { [weak self] in                     // never hang a play request
                 try? await Task.sleep(for: .seconds(20))
-                guard let self, self.started != nil else { return }
+                guard let self, self.loadGeneration == generation, self.started != nil else { return }
+                let readBytes = self.player?.media?.statistics.readBytes ?? 0
+                let vlcState = self.player?.state.rawValue ?? -1
+                TraceFile.write("vlc", "start timed out after 20 s (state \(vlcState), buffering \(Int(self.lastBuffering * 100))%, read \(readBytes) B, startsPaused \(self.startsPaused))")
                 self.finishStart(throwing: VLCEngineError.timedOut)
                 self.stop()
             }
@@ -538,7 +562,7 @@ public final class VLCEngine: PlayerEngine {
     /// One at a time (each opens the stream); a newer request replaces a
     /// waiting one, so dragging never builds a backlog.
     public func thumbnail(at time: Duration) async -> CGImage? {
-        guard let plan, let media = VLCMedia(url: plan.url) else { return nil }
+        guard let plan, let media = VLCMedia(url: servedURL ?? plan.url) else { return nil }
         if Self.isMatroska(plan.mediaSource.container) { media.addOption(":demux=mkv_trusted") }
         // AVI: FFmpeg's reader. VLC's own works out display times from the
         // decode times AVI carries, and with packed-B-frame DivX/Xvid (most
@@ -593,6 +617,7 @@ public final class VLCEngine: PlayerEngine {
         defer { updateFloating() }
         switch state {
         case .opening:
+            sawOpening = true
             if hasPlayed, status != .paused { status = .buffering }
         case .playing:
             hasPlayed = true
@@ -604,7 +629,21 @@ public final class VLCEngine: PlayerEngine {
                 TraceFile.write("vlc", "opening seek didn't land (at \(Int(now.seconds)) s, asked \(Int(target.seconds)) s): again")
                 player.time = VLCTime(int: Int32(clamping: Int64(target.milliseconds)))
             }
-            guard !(startsPaused && started != nil) else { return }   // the held pause follows
+            if startsPaused && started != nil {
+                // Waiting for `:start-paused`'s `.paused` transition; guard
+                // against VLC 4 dropping `.paused` (e.g. after an opening seek)
+                // so a held start can never deadlock until the 20 s timeout.
+                let generation = loadGeneration
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(2500))
+                    guard let self, self.loadGeneration == generation, self.started != nil else { return }
+                    TraceFile.write("vlc", "held start stayed playing without pausing: continuing")
+                    self.startsPaused = false
+                    self.status = .playing
+                    self.finishStart()
+                }
+                return
+            }
             status = .playing
             finishStart()
             // The route is only true once sound plays (AirPlay reads as HDMI
@@ -619,6 +658,17 @@ public final class VLCEngine: PlayerEngine {
             finishStart()
         case .stopped, .stopping:
             if state == .stopped, let c = stopped { stopped = nil; c.resume(returning: true) }
+            // VLC 4 often reports `.opening → .stopping → .stopped` (with no
+            // `.error`) when a stream fails to connect or open. Fail fast
+            // instead of sitting idle until the 20 s start timeout.
+            if state == .stopped, started != nil, !reopening, sawOpening {
+                let message = "VLCKit could not open this stream"
+                TraceFile.write("vlc", "stopped while opening (no error state): failing start immediately")
+                Self.log.error("\(message, privacy: .public)")
+                status = .failed(message)
+                finishStart(throwing: VLCEngineError.playbackFailed)
+                return
+            }
             guard hasPlayed, !reopening else { return }
             // Stopped well before the end: the connection went (a long pause,
             // the server restarted), not the item. Open it again from there.
@@ -639,6 +689,14 @@ public final class VLCEngine: PlayerEngine {
             finishStart(throwing: VLCEngineError.playbackFailed)
         @unknown default:
             break
+        }
+    }
+
+    fileprivate func bufferingChanged(_ progress: Float) {
+        let prev = lastBuffering
+        lastBuffering = progress
+        if started != nil, (progress == 0 && prev != 0) || (progress >= 1 && prev < 1) {
+            TraceFile.write("vlc", "buffering \(Int(progress * 100))%")
         }
     }
 
@@ -825,6 +883,12 @@ private final class Events: NSObject, VLCMediaPlayerDelegate, @unchecked Sendabl
     func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.engine?.stateChanged(newState) }
+        }
+    }
+
+    func mediaPlayerBufferingChanged(_ progress: Float) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.engine?.bufferingChanged(progress) }
         }
     }
 

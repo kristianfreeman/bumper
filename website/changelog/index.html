@@ -20,6 +20,18 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-7-2">
+<h2 id="v0-7-2">0.7.2</h2>
+<p>Remote playback starts fast and reliably, especially on Apple TV over the internet.</p>
+<h3>Remote playback</h3>
+<ul>
+<li>Remote direct-play streams in VLCKit now run through Apple's native networking stack (TLS 1.3, HTTP/2 and HTTP/3, IPv6/IPv4 racing, and warm connection reuse across Range seeks) instead of VLC's built-in HTTP/TLS client, fixing the 20-second "It took too long to start" timeouts over remote servers and reverse proxies.</li>
+<li>MKV seek-index checks now happen inline on the first bytes of the stream for remote files, removing an extra pre-open network round-trip.</li>
+<li>Stopped holding remote Apple TV starts on <code>:start-paused</code> (and skipped it whenever tvOS Match Content is off), so remote videos begin playing immediately instead of stalling on a pause transition.</li>
+<li>Tuned remote VLC caching and prefetch thresholds with automatic mid-stream HTTP reconnects, and made early stream open failures fail immediately instead of hanging until timeout.</li>
+<li>Added automatic fallback to server HLS when remote direct play fails (unless transcoding is disabled) and fixed stale failed prewarmed plans from blocking playback.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-7-1">
 <h2 id="v0-7-1">0.7.1</h2>
 <p>Faster everywhere — especially over the internet — plus reliable remote playback.</p>

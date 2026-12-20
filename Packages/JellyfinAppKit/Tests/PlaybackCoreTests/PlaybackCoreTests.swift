@@ -2,6 +2,7 @@ import AppCore
 import Foundation
 import JellyfinAPI
 @testable import PlaybackCore
+import Synchronization
 import Testing
 
 /// Routing: AVPlayer only when every rule holds; VLCKit otherwise; the
@@ -327,6 +328,99 @@ struct MatroskaSeekHeadTests {
         #expect(MatroskaSeekHead.fix(head: good) == nil)
         #expect(MatroskaSeekHead.fix(head: Data("not a video at all".utf8)) == nil)
         #expect(MatroskaSeekHead.fix(head: Self.darkCity.prefix(80)) == nil)   // SeekHead cut short
+    }
+}
+
+@Suite("Remote transcode fallback")
+struct PlanTranscodeTests {
+    final class StubProtocol: URLProtocol, @unchecked Sendable {
+        static let lastBody = Mutex<Data?>(nil)
+
+        override class func canInit(with request: URLRequest) -> Bool {
+            request.url?.host() == "remote.example.com"
+        }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            var body = request.httpBody
+            if body == nil, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var data = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n > 0 { data.append(buf, count: n) } else { break }
+                }
+                body = data
+            }
+            Self.lastBody.withLock { $0 = body }
+            let json = """
+            {
+              "MediaSources": [{
+                "Id": "src-1",
+                "Container": "mkv",
+                "SupportsDirectPlay": false,
+                "SupportsTranscoding": true,
+                "TranscodingUrl": "/videos/item-1/master.m3u8?VideoCodec=hevc&AudioCodec=aac",
+                "DefaultAudioStreamIndex": 1,
+                "MediaStreams": [
+                  { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
+                  { "Index": 1, "Type": "Audio", "Codec": "dts" }
+                ]
+              }],
+              "PlaySessionId": "session-hls"
+            }
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(json.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    @Test func planTranscodeRequestsNativeHLSAndDisablesDirectPlay() async throws {
+        let session = JellyfinClient.makeSession(protocolClasses: [StubProtocol.self])
+        let client = JellyfinClient(
+            baseURL: URL(string: "https://remote.example.com")!,
+            clientInfo: ClientInfo(client: "Bumper", device: "Apple TV", deviceId: "dev-1", version: "0.7.1"),
+            accessToken: "tok", userId: "user-1", session: session
+        )
+        #expect(!client.baseURL.isOnLocalNetwork)
+        #expect(URL(string: "http://192.168.1.50:8096")!.isOnLocalNetwork)
+        #expect(URL(string: "http://nas.local:8096")!.isOnLocalNetwork)
+
+        let planner = PlaybackPlanner(capabilities: .appleTV4KReference, preference: .automatic, maxBitrate: nil)
+        let item = BaseItem(id: "item-1", name: "Remote Film", kind: .movie)
+        let plan = try await planner.planTranscode(item: item, client: client, startPosition: .seconds(90),
+                                                   mediaSourceId: "src-1", audioIndex: 1, subtitleIndex: nil,
+                                                   reason: "Remote direct play timed out")
+        #expect(plan.engine == .native)
+        #expect(plan.method == .transcode)
+        #expect(plan.url.absoluteString == "https://remote.example.com/videos/item-1/master.m3u8?VideoCodec=hevc&AudioCodec=aac")
+        #expect(plan.startPosition == .seconds(90))
+        #expect(plan.reasons.contains("Remote direct play timed out"))
+
+        let sent = try #require(StubProtocol.lastBody.withLock { $0 })
+        let text = String(decoding: sent, as: UTF8.self)
+        #expect(text.contains("\"EnableDirectPlay\":false"))
+        #expect(text.contains("(AVPlayer)"))
+    }
+
+    @Test func planTranscodeRefusesWhenTranscodingIsDisabled() async {
+        let session = JellyfinClient.makeSession(protocolClasses: [StubProtocol.self])
+        let client = JellyfinClient(
+            baseURL: URL(string: "https://remote.example.com")!,
+            clientInfo: ClientInfo(client: "Bumper", device: "Apple TV", deviceId: "dev-1", version: "0.7.1"),
+            accessToken: "tok", userId: "user-1", session: session
+        )
+        var planner = PlaybackPlanner(capabilities: .appleTV4KReference, preference: .automatic, maxBitrate: nil)
+        planner.allowsTranscoding = false
+        let item = BaseItem(id: "item-1", name: "Remote Film", kind: .movie)
+        await #expect(throws: PlaybackPlanner.PlanError.self) {
+            _ = try await planner.planTranscode(item: item, client: client, startPosition: nil, reason: "test")
+        }
     }
 }
 
