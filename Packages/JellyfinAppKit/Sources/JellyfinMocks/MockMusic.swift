@@ -130,10 +130,13 @@ public enum MockMusic {
         if let term = q["searchterm"]?.lowercased(), !term.isEmpty {
             out = out.filter { ($0.name ?? "").lowercased().contains(term) || ($0.albumArtist ?? "").lowercased().contains(term) }
         }
+        if let start = q["namestartswithorgreater"]?.trimmingCharacters(in: .whitespaces).lowercased(), !start.isEmpty {
+            out = out.filter { MockJellyfinProtocol.sortKey($0.name ?? "") >= start }
+        }
         let sort = q["sortby"] ?? ""
         if sort.hasPrefix("DateCreated") { out.sort { ($0.dateCreated ?? .distantPast) > ($1.dateCreated ?? .distantPast) } }
         else if sort.hasPrefix("Random") { out.reverse() }
-        else if sort.hasPrefix("SortName") { out.sort { ($0.name ?? "") < ($1.name ?? "") } }
+        else if sort.hasPrefix("SortName") { out.sort { MockJellyfinProtocol.sortKey($0.name ?? "") < MockJellyfinProtocol.sortKey($1.name ?? "") } }
         return out
     }
 

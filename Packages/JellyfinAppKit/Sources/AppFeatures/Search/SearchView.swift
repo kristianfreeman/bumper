@@ -25,7 +25,7 @@ struct SearchView: View {
     struct Understood: Equatable {
         let words: String
         let filter: CollectionFilter
-        let items: [BaseItem]
+        var items: [BaseItem]
         let fromService: Bool
     }
 
@@ -118,6 +118,21 @@ struct SearchView: View {
             async let smart: Void = debouncedUnderstand(current, client: client)
             _ = await (supplement, smart)
         }
+        .onChange(of: app.localStateChanges) { _, _ in
+            guard var current = understood else { return }
+            let snapshot = app.searchIndex.snapshot
+            if !snapshot.isEmpty {
+                current.items = Array(snapshot.filter(current.filter, limit: 8, playedNow: app.playedNow, favoriteNow: app.favoriteNow))
+            } else {
+                current.items = current.items.filter { item in
+                    if current.filter.watched == .unwatched, app.isPlayed(item) { return false }
+                    if current.filter.watched == .watched, !app.isPlayed(item) { return false }
+                    if current.filter.favourites, !app.isFavorite(item) { return false }
+                    return true
+                }
+            }
+            understood = current
+        }
         .searchable(text: $query, prompt: "Titles, people, or what you're in the mood for")
     }
 
@@ -201,7 +216,7 @@ struct SearchView: View {
         }
         let items: [BaseItem]
         if !snapshot.isEmpty {
-            items = snapshot.filter(filter, limit: 40, playedNow: app.playedNow)
+            items = snapshot.filter(filter, limit: 40, playedNow: app.playedNow, favoriteNow: app.favoriteNow)
         } else {
             var q = filter.query
             q.limit = 40

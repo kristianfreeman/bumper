@@ -49,6 +49,7 @@ public struct ItemQuery: Sendable, Hashable, Codable {
     public var genres: [String] = []
     public var searchTerm: String?
     public var nameStartsWith: String?
+    public var nameStartsWithOrGreater: String?
     /// Production years (a decade: ten of them).
     public var years: [Int]?
     public var minCommunityRating: Double?
@@ -93,6 +94,7 @@ public struct ItemQuery: Sendable, Hashable, Codable {
         if !genres.isEmpty { q.append(.init(name: "genres", value: genres.joined(separator: "|"))) }
         if let searchTerm { q.append(.init(name: "searchTerm", value: searchTerm)) }
         if let nameStartsWith { q.append(.init(name: "nameStartsWith", value: nameStartsWith)) }
+        if let nameStartsWithOrGreater { q.append(.init(name: "nameStartsWithOrGreater", value: nameStartsWithOrGreater)) }
         if let years, !years.isEmpty { q.append(.init(name: "years", value: years.map(String.init).joined(separator: ","))) }
         if let minCommunityRating { q.append(.init(name: "minCommunityRating", value: String(minCommunityRating))) }
         if let personIds, !personIds.isEmpty { q.append(.init(name: "personIds", value: personIds.joined(separator: ","))) }

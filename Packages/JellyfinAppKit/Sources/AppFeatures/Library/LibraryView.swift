@@ -28,7 +28,9 @@ final class LibraryModel {
                           noun: noun, newest: sections.first(where: { $0.id == "recent" })?.items.first, isShows: isShows)
     }
 
-    func load(library: BaseItem, client: JellyfinClient, collections: [BaseItem] = [], catalog: SearchCatalog? = nil) async {
+    func load(library: BaseItem, client: JellyfinClient, collections: [BaseItem] = [], catalog: SearchCatalog? = nil,
+              continueWatching: ContinueWatchingFilter = .init(), playedNow: [String: Bool] = [:],
+              favoriteNow: [String: Bool] = [:], clearedResume: Set<String> = []) async {
         if isLoading {
             reloadPending = true
             return
@@ -37,15 +39,49 @@ final class LibraryModel {
         defer { isLoading = false }
         repeat {
             reloadPending = false
-            await performLoad(library: library, client: client, collections: collections, catalog: catalog)
+            await performLoad(library: library, client: client, collections: collections, catalog: catalog,
+                              continueWatching: continueWatching, playedNow: playedNow, favoriteNow: favoriteNow, clearedResume: clearedResume)
         } while reloadPending
     }
 
-    private func performLoad(library: BaseItem, client: JellyfinClient, collections: [BaseItem], catalog: SearchCatalog?) async {
+    /// Reconciles Continue Watching, Unwatched, and Favourites synchronously (0 ms)
+    /// after local watched/favourite/resume actions.
+    func applyLocalOverrides(continueWatching: ContinueWatchingFilter, playedNow: [String: Bool],
+                             favoriteNow: [String: Bool], clearedResume: Set<String>) {
+        var updated: [BrowseSection] = []
+        for var section in sections {
+            switch section.id {
+            case "resume":
+                section.items = continueWatching.apply(section.items).filter {
+                    !(playedNow[$0.id] ?? $0.isPlayed) && !clearedResume.contains($0.id)
+                }
+                section.total = section.items.count
+                if !section.items.isEmpty { updated.append(section) }
+            case "unwatched":
+                let before = section.items.count
+                section.items = section.items.filter { !(playedNow[$0.id] ?? $0.isPlayed) }
+                if let total = section.total { section.total = max(0, total - (before - section.items.count)) }
+                if !section.items.isEmpty { updated.append(section) }
+            case "favorites":
+                section.items = section.items.filter { favoriteNow[$0.id] ?? $0.isFavorite }
+                if !section.items.isEmpty { updated.append(section) }
+            default:
+                updated.append(section)
+            }
+        }
+        if updated != sections { sections = updated }
+    }
+
+    private func performLoad(library: BaseItem, client: JellyfinClient, collections: [BaseItem], catalog: SearchCatalog?,
+                             continueWatching: ContinueWatchingFilter, playedNow: [String: Bool],
+                             favoriteNow: [String: Bool], clearedResume: Set<String>) async {
         let key = "library-\(library.id)"
         shelves.cacheKey = "library-lines-\(library.id)"
         await shelves.restore()
-        if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key) { sections = cached }
+        if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key) {
+            sections = cached
+            applyLocalOverrides(continueWatching: continueWatching, playedNow: playedNow, favoriteNow: favoriteNow, clearedResume: clearedResume)
+        }
         let types = Self.types(for: library)
 
         func query(_ sort: [String], _ order: ItemSortOrder = .ascending, filters: [String] = [], limit: Int = 6,
@@ -86,15 +122,29 @@ final class LibraryModel {
                     let isDiscoverPreview = spec.0 != "resume" && spec.0 != "all" && spec.0 != "recent"
                     let fetch: () async -> ItemsPage? = { try? await client.items(spec.2) }
                     let page = isDiscoverPreview ? await MetadataTraffic.asBackground { await fetch() } : await fetch()
-                    guard let page, !page.items.isEmpty else { return (i, nil) }
+                    guard let page else { return (i, nil) }
+                    let items: [BaseItem]
+                    switch spec.0 {
+                    case "resume":
+                        items = continueWatching.apply(page.items).filter {
+                            !(playedNow[$0.id] ?? $0.isPlayed) && !clearedResume.contains($0.id)
+                        }
+                    case "unwatched":
+                        items = page.items.filter { !(playedNow[$0.id] ?? $0.isPlayed) }
+                    case "favorites":
+                        items = page.items.filter { favoriteNow[$0.id] ?? $0.isFavorite }
+                    default:
+                        items = page.items
+                    }
+                    guard !items.isEmpty else { return (i, nil) }
                     var all = spec.2
                     all.limit = 100
                     all.enableTotalRecordCount = true
-                    var section = BrowseSection(id: spec.0, title: spec.1, items: page.items, style: spec.3, seeAll: all)
-                    section.total = spec.2.enableTotalRecordCount ? page.totalRecordCount : nil
+                    var section = BrowseSection(id: spec.0, title: spec.1, items: items, style: spec.3, seeAll: all)
+                    section.total = spec.2.enableTotalRecordCount ? page.totalRecordCount : (spec.0 == "resume" ? items.count : nil)
                     section.library = library.name
                     Self.narrow(&section, page: page)
-                    section.subtitle = LibraryWords.subtitle(spec.0, total: section.total ?? page.items.count, noun: noun, first: page.items.first,
+                    section.subtitle = LibraryWords.subtitle(spec.0, total: section.total ?? items.count, noun: noun, first: items.first,
                                                              minRating: section.minRating, decade: section.decade)
                     return (i, section)
                 }
@@ -220,7 +270,9 @@ struct LibraryView: View {
                     DiscoverLine(section: section) { id in
                         guard let client = app.session?.client else { return }
                         let catalog = app.searchIndex.snapshot
-                        Task { await model.shelves.near(id, client: client, catalog: catalog) }
+                        let played = app.playedNow
+                        let favorites = app.favoriteNow
+                        Task { await model.shelves.near(id, client: client, catalog: catalog, playedNow: played, favoriteNow: favorites) }
                     }
                 }
             }
@@ -228,17 +280,23 @@ struct LibraryView: View {
         .environment(\.focusTracker, tracker)
         .task {
             tracker.onDwell = { [app] item in HomeView.prefetch(item, app: app) }
-            guard let client = app.session?.client else { return }
-            await model.load(library: library, client: client, collections: app.collectionLibraries, catalog: app.searchIndex.snapshot)
+            await reloadLibrary()
+        }
+        .onChange(of: app.localStateChanges) { _, _ in
+            model.applyLocalOverrides(continueWatching: app.continueWatchingFilter, playedNow: app.playedNow,
+                                      favoriteNow: app.favoriteNow, clearedResume: app.clearedResume)
         }
         .onChange(of: app.contentChanges) { _, _ in
-            Task {
-                if let client = app.session?.client {
-                    await model.load(library: library, client: client, collections: app.collectionLibraries, catalog: app.searchIndex.snapshot)
-                }
-            }
+            Task { await reloadLibrary() }
         }
         .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "library-\(library.id)")
+    }
+
+    private func reloadLibrary() async {
+        guard let client = app.session?.client else { return }
+        await model.load(library: library, client: client, collections: app.collectionLibraries, catalog: app.searchIndex.snapshot,
+                         continueWatching: app.continueWatchingFilter, playedNow: app.playedNow,
+                         favoriteNow: app.favoriteNow, clearedResume: app.clearedResume)
     }
 }
 
@@ -266,6 +324,11 @@ struct MoreLibrariesView: View {
 final class CollectionPageModel {
     private(set) var items: [BaseItem] = []
     private(set) var total: Int?
+    /// Total across the whole filtered set before a server-side letter jump,
+    /// so the page's lede keeps the real count while jumped to e.g. "S".
+    private(set) var fullTotal: Int?
+    /// Active server-side letter jump (`nameStartsWithOrGreater`), or nil from "#".
+    private(set) var startLetter: String?
     private(set) var genres: [String] = []
     private var exhausted = false
     private var loading = false
@@ -277,27 +340,66 @@ final class CollectionPageModel {
     private var nextIndex = 0
     private var generation = 0
 
+    var displayedTotal: Int? { fullTotal ?? total }
+
     /// A fixed list (a Home row's whole length): nothing more to load.
     func show(_ list: [BaseItem]) {
         items = list
         total = list.count
+        fullTotal = list.count
+        startLetter = nil
         exhausted = true
         settled = true
         generation += 1
     }
 
+    /// Reconciles items synchronously (0 ms) after Mark Watched/Unwatched,
+    /// Favourite/Unfavourite, Remove from Continue Watching, or Start Over Next Time.
+    func applyLocalOverrides(filter: CollectionFilter, isResume: Bool, isNextUp: Bool,
+                             playedNow: [String: Bool], favoriteNow: [String: Bool],
+                             clearedResume: Set<String>, continueWatching: ContinueWatchingFilter) {
+        let before = items.count
+        var filtered = items
+        if isResume {
+            filtered = continueWatching.apply(filtered).filter {
+                !(playedNow[$0.id] ?? $0.isPlayed) && !clearedResume.contains($0.id)
+            }
+        }
+        if isNextUp {
+            filtered = filtered.filter { !(playedNow[$0.id] ?? $0.isPlayed) }
+        }
+        if filter.watched == .unwatched {
+            filtered = filtered.filter { !(playedNow[$0.id] ?? $0.isPlayed) }
+        } else if filter.watched == .watched {
+            filtered = filtered.filter { playedNow[$0.id] ?? $0.isPlayed }
+        }
+        if filter.favourites {
+            filtered = filtered.filter { favoriteNow[$0.id] ?? $0.isFavorite }
+        }
+        let removed = before - filtered.count
+        guard removed > 0 else { return }
+        items = filtered
+        if let t = total { total = max(0, t - removed) }
+        if let ft = fullTotal { fullTotal = max(0, ft - removed) }
+    }
+
     /// The first page for a new filter, replacing what's shown when it lands.
     /// Opened before, the page shows what it had at once (kept on disk) and
     /// the fresh first page replaces it quietly.
-    func reload(_ filter: CollectionFilter, client: JellyfinClient, quietly: Bool = false) async {
+    func reload(_ filter: CollectionFilter, client: JellyfinClient, quietly: Bool = false, preserveWindow: Bool = false) async {
         generation += 1
         let generation = generation
+        if !preserveWindow {
+            startLetter = nil
+            fullTotal = nil
+        }
         refreshing = !quietly                // quietly (something marked watched): no dim
         var q = filter.query
         q.startIndex = 0
-        q.limit = 100
+        q.limit = preserveWindow ? max(100, items.count) : 100
+        q.nameStartsWithOrGreater = startLetter
         let key = Self.cacheKey(q)
-        if items.isEmpty, let saved = await ContentCache.shared.value([BaseItem].self, for: key), generation == self.generation {
+        if items.isEmpty, startLetter == nil, let saved = await ContentCache.shared.value([BaseItem].self, for: key), generation == self.generation {
             items = saved.filter { filter.matches($0) }
         }
         guard let page = try? await client.items(q), generation == self.generation else {
@@ -310,12 +412,40 @@ final class CollectionPageModel {
         nextIndex = page.items.count
         let clientSide = filter.added != .any || filter.maxMinutes != nil
         total = clientSide ? nil : page.totalRecordCount
+        if startLetter == nil { fullTotal = total }
         let pastCutoff = filter.addedCutoff().map { cutoff in page.items.last.map { ($0.dateCreated ?? .distantPast) < cutoff } ?? true } ?? false
         exhausted = page.items.isEmpty || nextIndex >= page.totalRecordCount || pastCutoff
         loading = false
         refreshing = false
         settled = true
-        await ContentCache.shared.store(Array(page.items.prefix(40)), for: key)
+        if startLetter == nil {
+            await ContentCache.shared.store(Array(page.items.prefix(40)), for: key)
+        }
+    }
+
+    /// Jumps straight to `letter` in one server request via `nameStartsWithOrGreater`
+    /// instead of paging 100 items at a time through thousands of titles.
+    func jump(to letter: String, filter: CollectionFilter, client: JellyfinClient) async {
+        generation += 1
+        let generation = generation
+        let target: String? = letter == "#" ? nil : letter
+        startLetter = target
+        var q = filter.query
+        q.startIndex = 0
+        q.limit = 100
+        q.nameStartsWithOrGreater = target
+        guard let page = try? await client.items(q), generation == self.generation else { return }
+        let kept = page.items.filter { filter.matches($0) }
+        BlurHashCache.shared.prewarm(kept)
+        items = kept
+        nextIndex = page.items.count
+        let clientSide = filter.added != .any || filter.maxMinutes != nil
+        total = clientSide ? nil : page.totalRecordCount
+        if target == nil { fullTotal = total }
+        exhausted = page.items.isEmpty || nextIndex >= page.totalRecordCount
+        loading = false
+        refreshing = false
+        settled = true
     }
 
     /// A key for a query that's the same at every launch (Swift's hashes aren't).
@@ -336,6 +466,7 @@ final class CollectionPageModel {
         var q = filter.query
         q.startIndex = nextIndex
         q.limit = 100
+        q.nameStartsWithOrGreater = startLetter
         guard let page = try? await client.items(q), generation == self.generation else { return }
         nextIndex += page.items.count
         let kept = page.items.filter { filter.matches($0) }
@@ -343,6 +474,7 @@ final class CollectionPageModel {
         items += kept
         let clientSide = filter.added != .any || filter.maxMinutes != nil
         total = clientSide ? nil : page.totalRecordCount
+        if startLetter == nil { fullTotal = total }
         let pastCutoff = filter.addedCutoff().map { cutoff in page.items.last.map { ($0.dateCreated ?? .distantPast) < cutoff } ?? true } ?? false
         exhausted = page.items.isEmpty || nextIndex >= page.totalRecordCount || pastCutoff
     }
@@ -366,6 +498,7 @@ struct CollectionPage: View {
     @State private var asking = false
     @State private var words = ""
     @State private var understood: String?
+    @FocusState private var focusedItem: String?
     @Environment(\.pageWidth) private var width
 
     init(spec: GridSpec) {
@@ -399,7 +532,7 @@ struct CollectionPage: View {
                 // Nothing yet: cards' places, still, the size the cards will be.
                 WaitingCards(.poster, count: 16)
             } else {
-                ItemGrid(kind: kind, items: model.items, onReachEnd: loadMore)
+                ItemGrid(kind: kind, items: model.items, onReachEnd: loadMore, focusedItem: Platform.isTV ? $focusedItem : nil)
                     .opacity(model.refreshing && model.settled ? Dim.tertiary : 1)      // dimmed for a new filter, not the first load
                     .animation(Motion.change, value: model.refreshing)
             }
@@ -407,24 +540,41 @@ struct CollectionPage: View {
                 EmptyState("Nothing Matches", symbol: "line.3.horizontal.decrease.circle", message: "Try removing a filter.")
             }
         }
-        // A to Z: letters down the side.
-        .letterIndex(byName ? model.items.map { (id: $0.id, name: $0.name ?? "") } : [],
-                     complete: !byName || model.total.map { model.items.count >= $0 } ?? false) { letter in
-            await load(through: letter)
+        // A to Z: letters down the side (1-request server jump when paged).
+        .letterIndex(
+            byName ? model.items.map { (id: $0.id, name: $0.name ?? "") } : [],
+            complete: !byName || (model.startLetter == nil && (model.total.map { model.items.count >= $0 } ?? false)),
+            activeLetter: byName ? model.startLetter : nil,
+            onJump: Platform.isTV ? { id in focusItem(id) } : nil
+        ) { letter in
+            await jump(to: letter)
         }
         .notesScrollActivity()
         .task(id: filter) {
-            if let items = spec.items { model.show(items); return }
+            if let items = spec.items {
+                model.show(items)
+                applyOverrides()
+                return
+            }
             guard let client = app.session?.client else { return }
             await model.reload(filter, client: client)
+            applyOverrides()
         }
         .task {
             guard let client = app.session?.client else { return }
             await model.loadGenres(parentId: spec.filter.base.parentId, client: client)
         }
+        .onChange(of: app.localStateChanges) { _, _ in applyOverrides() }
         .onChange(of: app.contentChanges) { _, _ in
-            guard spec.items == nil, let client = app.session?.client else { return }
-            Task { await model.reload(filter, client: client, quietly: true) }
+            applyOverrides()
+            // Fixed lists and Random-sorted lists ("Haven't seen yet") stay in
+            // place via local overrides so marking one item watched doesn't
+            // scramble the grid; ordered server lists quietly preserve their window.
+            guard spec.items == nil, filter.base.sortBy.first != "Random", let client = app.session?.client else { return }
+            Task {
+                await model.reload(filter, client: client, quietly: true, preserveWindow: true)
+                applyOverrides()
+            }
         }
         .alert("What are you in the mood for?", isPresented: $asking) {
             TextField("Something funny from the 80s, under 90 minutes", text: $words)
@@ -452,24 +602,37 @@ struct CollectionPage: View {
 
     /// A line about what's here, under the title.
     private var lede: String? {
-        CollectionWords.lede(title: spec.title, filter: filter, total: model.total, items: model.items, fixed: spec.items != nil)
+        CollectionWords.lede(title: spec.title, filter: filter, total: model.displayedTotal, items: model.items, fixed: spec.items != nil)
     }
 
     private var byName: Bool { filter.sort == .name && filter.added == .any }
 
-    /// Pages on until `letter` is loaded, or the grid is past it, or there
-    /// are no more.
-    private func load(through letter: String) async {
+    private var isResumeList: Bool {
+        spec.filter.base.filters.contains("IsResumable") || spec.title == "Continue Watching"
+    }
+
+    private var isNextUpList: Bool { spec.title == "Next Up" }
+
+    private func applyOverrides() {
+        model.applyLocalOverrides(filter: filter, isResume: isResumeList, isNextUp: isNextUpList,
+                                  playedNow: app.playedNow, favoriteNow: app.favoriteNow,
+                                  clearedResume: app.clearedResume, continueWatching: app.continueWatchingFilter)
+    }
+
+    /// Jumps straight to `letter` via a single server request (`nameStartsWithOrGreater`).
+    private func jump(to letter: String) async {
         guard spec.items == nil, let client = app.session?.client else { return }
-        let order = LetterIndex.letters
-        func reached() -> Bool {
-            guard let last = model.items.last?.name else { return false }
-            return order.firstIndex(of: LetterIndex.letter(last)) ?? 0 >= order.firstIndex(of: letter) ?? 0
-        }
-        while !reached(), model.total.map({ model.items.count < $0 }) ?? false {
-            let before = model.items.count
-            await model.loadMore(filter, client: client)
-            if model.items.count == before { return }
+        await model.jump(to: letter, filter: filter, client: client)
+        applyOverrides()
+    }
+
+    /// Moves Apple TV focus onto the card we just jumped to once it joins the focus tree.
+    private func focusItem(_ id: String) {
+        Task {
+            for _ in 0..<8 where focusedItem != id {
+                focusedItem = id
+                try? await Task.sleep(for: .milliseconds(40))
+            }
         }
     }
 

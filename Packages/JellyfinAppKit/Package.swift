@@ -69,7 +69,13 @@ let package = Package(
         .target(name: "Companion", swiftSettings: modernSwift),
         // `swift run mock-media-server <dir>`: serves test clips to a real Apple TV over the LAN.
         .executableTarget(name: "mock-media-server", dependencies: ["JellyfinMocks"], path: "Sources/MockMediaServer", swiftSettings: modernSwift),
-        .target(name: "DesignSystem", dependencies: ["AppCore", "JellyfinAPI", "Instrumentation"], swiftSettings: uiSwift),
+        .target(
+            name: "DesignSystem",
+            dependencies: ["AppCore", "JellyfinAPI", "Instrumentation"],
+            exclude: ["Primitives/README.md"],
+            resources: [.copy("Fonts")],
+            swiftSettings: uiSwift
+        ),
         .target(
             name: "AppFeatures",
             dependencies: ["DesignSystem", "AppCore", "PlaybackCore", "VLCPlayback", "JellyfinAPI", "JellyfinMocks", "Instrumentation", "Companion", "TopShelf"],
@@ -84,6 +90,6 @@ let package = Package(
         .testTarget(name: "InstrumentationTests", dependencies: ["Instrumentation"], swiftSettings: modernSwift),
         .testTarget(name: "CompanionTests", dependencies: ["Companion"], swiftSettings: modernSwift),
         .testTarget(name: "TopShelfTests", dependencies: ["TopShelf"], swiftSettings: modernSwift),
-        .testTarget(name: "AppFeaturesTests", dependencies: ["AppFeatures", "AppCore", "PlaybackCore", "JellyfinAPI", "JellyfinMocks"], swiftSettings: uiSwift),
+        .testTarget(name: "AppFeaturesTests", dependencies: ["AppFeatures", "AppCore", "DesignSystem", "PlaybackCore", "JellyfinAPI", "JellyfinMocks"], swiftSettings: uiSwift),
     ]
 )

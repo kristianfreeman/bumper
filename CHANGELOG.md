@@ -5,6 +5,21 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.7.3
+
+Bolder display typography, live list updates, and an instant A–Z letter selector.
+
+Typography
+- Page titles, section headings, and detail masthead titles now use Geologica in heavy Black and ExtraBold weights with tight display tracking, bundled offline across Apple TV, iPhone, iPad and Mac while keeping body text, cards, lists, controls and metadata in the system font.
+- Covers Latin, Vietnamese, Cyrillic and Greek natively in Geologica, falling back cleanly to system fonts for Japanese, Chinese, Korean, Arabic, Thai and Hindi with no missing-glyph boxes.
+
+Live list updates
+- Marking an item watched/unwatched, removing it from Continue Watching, starting over, or toggling a favourite now updates Home, library rows, filtered grids (Unwatched, Favourites, Continue Watching), detail pages and Search immediately without waiting for a reload or losing your scroll position.
+- Quiet background refreshes preserve your loaded window and stop scrambling Random lists.
+
+Letter selector
+- Fixed A–Z letter jumping across All Movies, All Shows, Music grids, Song lists, and Playlists so picking or scrubbing any letter jumps straight there in a single server request, falls back to the nearest available letter, and hands focus cleanly to the first matching item on Apple TV.
+
 ## 0.7.2
 
 Remote playback starts fast and reliably, especially on Apple TV over the internet.

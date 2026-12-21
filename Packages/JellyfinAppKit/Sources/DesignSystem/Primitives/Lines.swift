@@ -182,12 +182,12 @@ public struct LineList<Data: RandomAccessCollection, Row: View>: View where Data
         if columns > 1 {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: LineMetrics.columnGap, alignment: .top), count: columns),
                       alignment: .leading, spacing: LineMetrics.rowGap) {
-                ForEach(data) { row($0) }
+                ForEach(data) { item in row(item).id(item.id) }
             }
             .tvFocusSection()
         } else {
             LazyVStack(alignment: .leading, spacing: LineMetrics.rowGap) {
-                ForEach(data) { row($0) }
+                ForEach(data) { item in row(item).id(item.id) }
             }
         }
     }

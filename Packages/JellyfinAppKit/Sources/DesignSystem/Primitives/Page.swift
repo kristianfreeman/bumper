@@ -41,7 +41,9 @@ public struct Page<Accessory: View, Content: View>: View {
                     VStack(alignment: .leading, spacing: PageMetrics.ledeGap) {
                         HStack(alignment: .firstTextBaseline, spacing: Space.xl) {
                             if let title {
-                                Text(title).font(small ? .pageTitleSmall : .pageTitle).foregroundStyle(theme.primaryText)
+                                Text(title).font(small ? .pageTitleSmall : .pageTitle)
+                                    .tracking(small ? BumperFonts.Tracking.pageTitleSmall : BumperFonts.Tracking.pageTitle)
+                                    .foregroundStyle(theme.primaryText)
                                     .lineLimit(2)
                                     .accessibilityIdentifier(identifier ?? "")
                             }
@@ -114,7 +116,9 @@ public struct PageSection<Accessory: View, Content: View>: View {
             if let title {
                 HStack(alignment: .center, spacing: Space.xl) {
                     VStack(alignment: .leading, spacing: Space.xs) {
-                        Text(title).font(.sectionTitle).foregroundStyle(theme.primaryText)
+                        Text(title).font(.sectionTitle)
+                            .tracking(BumperFonts.Tracking.sectionTitle)
+                            .foregroundStyle(theme.primaryText)
                         if let subtitle {
                             Text(subtitle).font(.sectionSubtitle).foregroundStyle(theme.secondaryText).lineLimit(2)
                         }

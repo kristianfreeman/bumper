@@ -99,9 +99,9 @@ struct ShelfSection: View, Equatable {
     }
 
     /// How long it is, or (started) how long's left.
-    static func timeLine(_ item: BaseItem) -> String? {
+    static func timeLine(_ item: BaseItem, hasResume: Bool = true) -> String? {
         guard let runtime = item.runtime else { return nil }
-        guard let at = item.resumePosition, at < runtime else { return Facts.runtime(runtime) }
+        guard hasResume, let at = item.resumePosition, at < runtime else { return Facts.runtime(runtime) }
         return Facts.runtime(runtime - at) + " left"
     }
 
@@ -127,7 +127,7 @@ struct ShelfSection: View, Equatable {
                 // The show, and where you are in it: "S2 · E4 · 23m" (next),
                 // "S2 · E4 · 12m left" (started).
                 PosterCard(item, width: width, title: item.seriesName ?? item.name,
-                           detail: Facts.join([item.episodeLabel, Self.timeLine(item)])) {
+                           detail: Facts.join([item.episodeLabel, Self.timeLine(item, hasResume: app.hasResume(item))])) {
                     app.select(item, navigate: navigate)
                 }
                 .contextMenu { ItemContextMenu(item: item) }
@@ -166,6 +166,8 @@ struct ItemGrid: View {
     var onReachEnd: (() -> Void)? = nil
     /// Each card's name for tests: "<prefix>.<item id>".
     var identifier = "grid"
+    /// Optional focus binding so tvOS letter jumps land focus on the jumped card.
+    var focusedItem: FocusState<String?>.Binding? = nil
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
 
@@ -180,8 +182,18 @@ struct ItemGrid: View {
                 }
             }
             .contextMenu { ItemContextMenu(item: item) }
+            .modifier(ItemFocus(binding: focusedItem, id: item.id))
             .accessibilityIdentifier("\(identifier).\(item.id)")
         }
+    }
+}
+
+/// Applies `.focused(_:equals:)` only when a page tracks per-item focus (e.g. tvOS letter jump).
+struct ItemFocus: ViewModifier {
+    let binding: FocusState<String?>.Binding?
+    let id: String
+    func body(content: Content) -> some View {
+        if let binding { content.focused(binding, equals: id) } else { content }
     }
 }
 

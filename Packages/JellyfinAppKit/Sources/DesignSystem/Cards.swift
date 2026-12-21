@@ -108,6 +108,7 @@ public struct PosterCard: View {
     let action: () -> Void
     @Environment(\.theme) private var theme
     @Environment(\.playedNow) private var playedNow
+    @Environment(\.clearedResume) private var clearedResume
 
     public init(_ item: BaseItem, width: CGFloat = Layout.posterWidth, title: String? = nil, detail: String? = nil, action: @escaping () -> Void) {
         self.item = item
@@ -124,7 +125,7 @@ public struct PosterCard: View {
                     .overlay(alignment: .topTrailing) { WatchedBadge(item: item).padding(Space.m) }
                     .overlay(alignment: .topLeading) { DownloadedBadge(item: item).padding(Space.m) }
                     .overlay(alignment: .bottom) {
-                        if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed) { ProgressStrip(p).padding(Space.m) }
+                        if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed), !clearedResume.contains(item.id) { ProgressStrip(p).padding(Space.m) }
                     }
             } words: {
                 VStack(alignment: .leading, spacing: Space.xxs) {
@@ -189,6 +190,7 @@ public struct LandscapeCard: View {
     let action: () -> Void
     @Environment(\.theme) private var theme
     @Environment(\.playedNow) private var playedNow
+    @Environment(\.clearedResume) private var clearedResume
 
     public init(_ item: BaseItem, width: CGFloat = Layout.landscapeWidth, kind: ArtworkKind = .landscape,
                 caption: String? = nil, badge: String? = nil, action: @escaping () -> Void) {
@@ -217,7 +219,7 @@ public struct LandscapeCard: View {
             CardLockup(width: width, height: width * 9 / 16) {
                 Artwork(item: item, kind: kind, width: width)
                     .overlay(alignment: .bottom) {
-                        if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed) {
+                        if let p = item.progress, !(playedNow[item.id] ?? item.isPlayed), !clearedResume.contains(item.id) {
                             ProgressStrip(p).padding(.horizontal, Space.l).padding(.bottom, Space.m)
                         }
                     }
@@ -295,6 +297,7 @@ struct WatchedBadge: View {
     let item: BaseItem
     @Environment(\.theme) private var theme
     @Environment(\.playedNow) private var playedNow
+    @Environment(\.clearedResume) private var clearedResume
 
     var body: some View {
         if playedNow[item.id] ?? item.isPlayed {
@@ -354,4 +357,7 @@ extension EnvironmentValues {
     /// Watched or not, as just set in the app, by item id: cards show it at
     /// once, before the server answers or the page reloads.
     @Entry public var playedNow: [String: Bool] = [:]
+    /// Items whose resume position was just cleared ("Start Over Next Time" or
+    /// marked watched): cards drop their progress strip at once.
+    @Entry public var clearedResume: Set<String> = []
 }

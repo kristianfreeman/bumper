@@ -155,31 +155,40 @@ struct MusicGridPage: View {
     @Environment(\.navigate) private var navigate
     @State private var items: [BaseItem] = []
     @State private var total: Int?
+    @State private var fullTotal: Int?
+    @State private var startLetter: String?
     @State private var loading = false
+    @FocusState private var focusedItem: String?
+
+    private var isPaged: Bool { grid.kind == .albums || grid.kind == .songs }
 
     var body: some View {
-        Page(grid.title, lede: total.map { MusicLayout.count($0, grid.kind) }) {
+        Page(grid.title, lede: (fullTotal ?? total).map { MusicLayout.count($0, grid.kind) }) {
             switch grid.kind {
             case .songs:
-                SongList(songs: items, numbered: false, albumArtist: nil, onReachEnd: { Task { await loadMore() } }) { i in
+                SongList(songs: items, numbered: false, albumArtist: nil, onReachEnd: { Task { await loadMore() } },
+                         focusedItem: Platform.isTV ? $focusedItem : nil) { i in
                     app.playMusic(items, start: i, from: grid.title)
                 }
             case .genres:
                 LineList(items) { genre in
                     let name = MusicGenre.name(genre.name ?? "") ?? ""
                     Line(name) { navigate(.musicGrid(MusicGrid(title: name, kind: .albums, libraryId: grid.libraryId, genre: genre.name))) }
+                        .modifier(ItemFocus(binding: Platform.isTV ? $focusedItem : nil, id: genre.id))
                         .accessibilityIdentifier("music.row.\(name)")
                 }
             case .artists:
                 LineList(items) { artist in
                     Line(artist.name ?? "", leading: .picture(artist, round: true)) { app.openMusic(artist, navigate: navigate) }
                         .contextMenu { MusicContextMenu(item: artist) }
+                        .modifier(ItemFocus(binding: Platform.isTV ? $focusedItem : nil, id: artist.id))
                         .accessibilityIdentifier("music.row.\(artist.name ?? "")")
                 }
             case .albums, .downloaded:
                 CardGrid(.square, items, onReachEnd: { Task { await loadMore() } }) { album, width in
                     SquareCard(album, subtitle: album.albumArtist, progress: nil, width: width) { app.openMusic(album, navigate: navigate) }
                         .contextMenu { MusicContextMenu(item: album) }
+                        .modifier(ItemFocus(binding: Platform.isTV ? $focusedItem : nil, id: album.id))
                         .accessibilityIdentifier("album.\(album.id)")
                 }
             }
@@ -188,25 +197,44 @@ struct MusicGridPage: View {
                 if grid.kind == .albums || grid.kind == .downloaded { WaitingCards(.square) } else { WaitingLines(12) }
             }
         }
-        .letterIndex(items.map { (id: $0.id, name: $0.name ?? "") }, complete: total.map { items.count >= $0 } ?? false) { letter in
-            await load(through: letter)
+        .letterIndex(
+            grid.kind == .songs
+                ? items.enumerated().map { (id: "\($0.offset)-\($0.element.id)", name: $0.element.name ?? "") }
+                : items.map { (id: $0.id, name: $0.name ?? "") },
+            complete: startLetter == nil && (total.map { items.count >= $0 } ?? false),
+            activeLetter: startLetter,
+            onJump: Platform.isTV ? { id in focusItem(id) } : nil
+        ) { letter in
+            await jump(to: letter)
         }
         .task { await loadMore() }
     }
 
-    /// Pages on until `letter` is loaded, or the list is past it (none
-    /// under it), or there are no more.
-    private func load(through letter: String) async {
-        let order = LetterIndex.letters
-        func reached() -> Bool {
-            guard let last = items.last?.name else { return false }
-            return order.firstIndex(of: LetterIndex.letter(last)) ?? 0 >= order.firstIndex(of: letter) ?? 0
+    private func focusItem(_ id: String) {
+        Task {
+            for _ in 0..<8 where focusedItem != id {
+                focusedItem = id
+                try? await Task.sleep(for: .milliseconds(40))
+            }
         }
-        while !reached(), total.map({ items.count < $0 }) ?? true {
-            let before = items.count
-            await loadMore()
-            if items.count == before { return }
-        }
+    }
+
+    /// Jumps straight to `letter` in one request for paged music grids (albums, songs).
+    private func jump(to letter: String) async {
+        guard isPaged, let client = app.session?.client else { return }
+        let target: String? = letter == "#" ? nil : letter
+        startLetter = target
+        loading = true
+        defer { loading = false }
+        var q = ItemQuery(parentId: grid.libraryId, includeItemTypes: [grid.kind == .songs ? .audio : .musicAlbum],
+                          sortBy: ["SortName"], limit: grid.kind == .songs ? 200 : 120)
+        q.startIndex = 0
+        q.nameStartsWithOrGreater = target
+        if grid.kind == .albums, let genre = grid.genre { q.genres = [genre] }
+        guard let page = try? await client.items(q) else { return }
+        items = page.items
+        total = page.totalRecordCount
+        if target == nil { fullTotal = page.totalRecordCount }
     }
 
     private func loadMore() async {
@@ -224,6 +252,7 @@ struct MusicGridPage: View {
         case .songs:
             var q = ItemQuery(parentId: grid.libraryId, includeItemTypes: [.audio], sortBy: ["SortName"], limit: 200)
             q.startIndex = items.count
+            q.nameStartsWithOrGreater = startLetter
             page = try? await client.items(q)
         case .downloaded:
             let albums = MusicLibraryModel.albums(of: app.downloads?.songs ?? [])
@@ -231,12 +260,14 @@ struct MusicGridPage: View {
         case .albums:
             var q = ItemQuery(parentId: grid.libraryId, includeItemTypes: [.musicAlbum], sortBy: ["SortName"], limit: 120)
             q.startIndex = items.count
+            q.nameStartsWithOrGreater = startLetter
             if let genre = grid.genre { q.genres = [genre] }
             page = try? await client.items(q)
         }
         guard let page else { return }
         items += page.items.filter { new in !items.contains { $0.id == new.id } }
         total = grid.kind == .artists || grid.kind == .genres ? items.count : page.totalRecordCount
+        if startLetter == nil { fullTotal = total }
     }
 }
 
@@ -408,6 +439,7 @@ struct SongList: View {
     /// Artists are shown only where they're not this one.
     let albumArtist: String?
     var onReachEnd: (() -> Void)? = nil
+    var focusedItem: FocusState<String?>.Binding? = nil
     let play: (Int) -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
@@ -439,6 +471,7 @@ struct SongList: View {
             } else if let song = entry.song {
                 line(song, index: entry.index)
                     .contextMenu { MusicContextMenu(item: song) }
+                    .modifier(ItemFocus(binding: focusedItem, id: entry.id))
                     .accessibilityIdentifier("song.\(entry.index)")
                     .onAppear { if entry.id == lastID { onReachEnd?() } }
             }
@@ -454,7 +487,7 @@ struct SongList: View {
         let second = numbered || (song.album ?? "").isEmpty ? (by.isEmpty ? " " : by) : (by.isEmpty ? song.album! : "\(by) · \(song.album!)")
         let leading: LineLeading = playing ? .playing : numbered ? .number(song.indexNumber.map(String.init) ?? "–") : .picture(song, round: false)
         var marks: [String] = []
-        if song.isFavorite { marks.append("heart.fill") }
+        if app.isFavorite(song) { marks.append("heart.fill") }
         if saved { marks.append("arrow.down.circle.fill") }
         return Line(song.name ?? "", subtitle: second, leading: leading, opens: false, detail: clock(song.seconds), marks: marks, emphasised: playing) {
             play(index)
@@ -493,9 +526,9 @@ struct MusicContextMenu: View {
                 }
             }
         }
-        Button(item.isFavorite ? "Remove Favorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
-            guard let client = app.session?.client else { return }
-            Task { try? await client.setFavorite(!item.isFavorite, itemId: item.id) }
+        let favorite = app.isFavorite(item)
+        Button(favorite ? "Remove Favorite" : "Favorite", systemImage: favorite ? "heart.slash" : "heart") {
+            app.setFavorite(item, !favorite)
         }
     }
 

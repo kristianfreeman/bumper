@@ -82,6 +82,7 @@ struct PlaylistsPage: View {
                 Text("No video playlists yet. Make one in Jellyfin and it shows up here.").font(.detailText).foregroundStyle(theme.secondaryText)
             }
         }
+        .letterIndex((list ?? []).map { (id: $0.id, name: $0.name ?? "") }, complete: true)
         .task {
             guard let client = app.session?.client else { return }
             list = (try? await Playlists.list(library: library.id, client: client)) ?? []

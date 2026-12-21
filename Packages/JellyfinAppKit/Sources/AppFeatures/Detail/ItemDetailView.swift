@@ -320,7 +320,7 @@ struct ItemDetailView: View {
                          prominent: true, alwaysShowsTitle: actionFocus == nil) {
                         if let target { start(target) }
                     }
-                    .pillCaption(castLink?.connectedTo.map { "On \($0)" } ?? (target?.resumePosition != nil ? "Resume" : "Play"))
+                    .pillCaption(castLink?.connectedTo.map { "On \($0)" } ?? (target.map(app.hasResume) == true ? "Resume" : "Play"))
                     .focused($playFocused)
                     .onChange(of: playFocused) { _, focused in if focused, let target { app.prepare(target) } }
                     .onChange(of: target?.id) { _, _ in if playFocused, let target { app.prepare(target) } }
@@ -345,7 +345,7 @@ struct ItemDetailView: View {
     private func secondaryRow(_ item: BaseItem, size: PillSize) -> some View {
         HStack(spacing: Self.phone ? Space.l : Space.xl) {
             if let target = model.playTarget {
-                if target.resumePosition != nil {
+                if app.hasResume(target) {
                     Pill("Start Over", systemImage: "gobackward", size: size) { start(target, resume: false) }
                         .pillCaption("Start Over")
                         .focused($actionFocus, equals: "restart")
@@ -394,13 +394,15 @@ struct ItemDetailView: View {
 
     /// Watched and Favourite.
     private func moreMenu(_ item: BaseItem, size: PillSize) -> some View {
-        Menu {
-            Button(model.item.isPlayed ? "Mark Unwatched" : "Mark Watched", systemImage: model.item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle") { toggleWatched() }
+        let played = app.isPlayed(model.item)
+        let favorite = app.isFavorite(model.item)
+        return Menu {
+            Button(played ? "Mark Unwatched" : "Mark Watched", systemImage: played ? "checkmark.circle.fill" : "checkmark.circle") { toggleWatched() }
                 .accessibilityIdentifier("detail.watched")
-            Button(model.item.isFavorite ? "Remove from Favourites" : "Add to Favourites", systemImage: model.item.isFavorite ? "heart.fill" : "heart") { toggleFavorite() }
+            Button(favorite ? "Remove from Favourites" : "Add to Favourites", systemImage: favorite ? "heart.fill" : "heart") { toggleFavorite() }
                 .accessibilityIdentifier("detail.favourite")
         } label: {
-            PillFace("More", size: size, active: model.item.isPlayed || model.item.isFavorite) { PillSymbol("ellipsis", size: size) }
+            PillFace("More", size: size, active: played || favorite) { PillSymbol("ellipsis", size: size) }
                 .pillCaption("More")
         }
         .buttonStyle(PillButtonStyle())
@@ -422,9 +424,10 @@ struct ItemDetailView: View {
     }
 
     private func playLabel(_ target: BaseItem) -> String {
-        let prefix = target.resumePosition != nil ? "Resume" : "Play"
+        let resuming = app.hasResume(target)
+        let prefix = resuming ? "Resume" : "Play"
         if model.item.kind == .series, let label = target.episodeLabel { return "\(prefix) \(label)" }
-        if let pos = target.resumePosition, let total = target.runtime {
+        if resuming, let pos = target.resumePosition, let total = target.runtime {
             let left = Int((total - pos).components.seconds / 60)
             return "\(prefix) · \(left)m left"
         }
@@ -470,18 +473,18 @@ struct ItemDetailView: View {
     }
 
     private func toggleWatched() {
-        let new = !model.item.isPlayed
+        let new = !app.isPlayed(model.item)
         model.item.userData = model.item.userData ?? UserItemData()
         model.item.userData?.played = new
+        if new { model.item.userData?.playbackPositionTicks = 0 }
         app.setPlayed(model.item, new)
     }
 
     private func toggleFavorite() {
-        guard let client = app.session?.client else { return }
-        let new = !model.item.isFavorite
+        let new = !app.isFavorite(model.item)
         model.item.userData = model.item.userData ?? UserItemData()
         model.item.userData?.isFavorite = new
-        Task { try? await client.setFavorite(new, itemId: model.item.id) }
+        app.setFavorite(model.item, new)
     }
 }
 

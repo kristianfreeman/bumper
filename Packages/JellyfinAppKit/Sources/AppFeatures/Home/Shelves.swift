@@ -99,10 +99,11 @@ nonisolated enum Shelves {
     /// A row's cards, when it comes near, and how many there are in all
     /// (a query's; nil for Similar). Uses the local `SearchCatalog` when
     /// available so Discover previews fill in 0 ms without hitting the server.
-    nonisolated static func items(for source: Source, client: JellyfinClient, catalog: SearchCatalog? = nil) async -> (items: [BaseItem], total: Int?) {
+    nonisolated static func items(for source: Source, client: JellyfinClient, catalog: SearchCatalog? = nil,
+                                  playedNow: [String: Bool] = [:], favoriteNow: [String: Bool] = [:]) async -> (items: [BaseItem], total: Int?) {
         switch source {
         case .query(let q):
-            if let catalog, let local = localItems(for: q, in: catalog) {
+            if let catalog, let local = localItems(for: q, in: catalog, playedNow: playedNow, favoriteNow: favoriteNow) {
                 return local
             }
             return await MetadataTraffic.asBackground {
@@ -119,7 +120,8 @@ nonisolated enum Shelves {
     /// Evaluates simple Discover preview queries locally from `SearchCatalog`
     /// (0 ms, 0 network requests). Returns nil when the query targets a parent
     /// not indexed as a top-level library (e.g. a BoxSet's child films).
-    nonisolated static func localItems(for q: ItemQuery, in catalog: SearchCatalog) -> (items: [BaseItem], total: Int)? {
+    nonisolated static func localItems(for q: ItemQuery, in catalog: SearchCatalog,
+                                       playedNow: [String: Bool] = [:], favoriteNow: [String: Bool] = [:]) -> (items: [BaseItem], total: Int)? {
         guard !catalog.isEmpty else { return nil }
         let kinds = Set(q.includeItemTypes)
         // BoxSet child queries have no includeItemTypes and target a BoxSet parentId.
@@ -144,9 +146,11 @@ nonisolated enum Shelves {
             let item = entry.item
             if let parentId = q.parentId, item.parentId != parentId { continue }
             guard kinds.contains(item.kind) else { continue }
-            if wantUnplayed, item.isPlayed { continue }
-            if wantPlayed, !item.isPlayed { continue }
-            if wantFavorite, !item.isFavorite { continue }
+            let isPlayed = playedNow[item.id] ?? item.isPlayed
+            let isFavorite = favoriteNow[item.id] ?? item.isFavorite
+            if wantUnplayed, isPlayed { continue }
+            if wantPlayed, !isPlayed { continue }
+            if wantFavorite, !isFavorite { continue }
             if !wantedGenres.isEmpty, entry.genresLower.isDisjoint(with: wantedGenres) { continue }
             if let wantedYears, !(item.productionYear.map(wantedYears.contains) ?? false) { continue }
             if let min = q.minCommunityRating, (item.communityRating ?? 0) < min { continue }
@@ -350,12 +354,13 @@ final class LazyShelves {
     }
 
     /// A row's about to show: its cards (once). Empty, it goes.
-    func near(_ id: String, client: JellyfinClient, catalog: SearchCatalog? = nil) async {
+    func near(_ id: String, client: JellyfinClient, catalog: SearchCatalog? = nil,
+              playedNow: [String: Bool] = [:], favoriteNow: [String: Bool] = [:]) async {
         guard !asked.contains(id), let row = sections.first(where: { $0.id == id }), let source = row.source,
               row.items.isEmpty || stale.contains(id) else { return }
         stale.remove(id)
         asked.insert(id)
-        let (items, total) = await Shelves.items(for: source, client: client, catalog: catalog)
+        let (items, total) = await Shelves.items(for: source, client: client, catalog: catalog, playedNow: playedNow, favoriteNow: favoriteNow)
         guard let i = sections.firstIndex(where: { $0.id == id }) else { return }
         if items.isEmpty {
             sections.remove(at: i)

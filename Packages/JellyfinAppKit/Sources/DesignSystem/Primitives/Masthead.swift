@@ -37,7 +37,9 @@ public struct Masthead<Byline: View, Actions: View>: View {
                 .frame(width: size, height: size)
                 .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: MastheadMetrics.radius)))
             VStack(alignment: wide ? .leading : .center, spacing: MastheadMetrics.lineGap) {
-                Text(title).font(.pageTitleSmall).foregroundStyle(theme.primaryText)
+                Text(title).font(.pageTitleSmall)
+                    .tracking(BumperFonts.Tracking.pageTitleSmall)
+                    .foregroundStyle(theme.primaryText)
                     .lineLimit(3).multilineTextAlignment(wide ? .leading : .center)
                 byline
                 if let facts { Text(facts).font(.detailText).foregroundStyle(theme.secondaryText) }

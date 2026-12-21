@@ -28,6 +28,7 @@ public struct CardGrid<Data: RandomAccessCollection, Card: View>: View where Dat
                   alignment: .leading, spacing: Layout.shelfSpacing) {
             ForEach(data) { item in
                 card(item, cardWidth)
+                    .id(item.id)
                     .onAppear { if let onReachEnd, lastIDs.contains(item.id) { onReachEnd() } }
             }
         }

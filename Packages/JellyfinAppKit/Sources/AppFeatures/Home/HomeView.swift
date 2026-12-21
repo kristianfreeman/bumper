@@ -51,7 +51,16 @@ nonisolated struct BrowseSection: Identifiable, Codable, Sendable, Equatable {
         return GridSpec(title: title, filter: filter)
     }
 
-    static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.items.map(\.id) == b.items.map(\.id) }
+    static func == (a: Self, b: Self) -> Bool {
+        guard a.id == b.id, a.title == b.title, a.subtitle == b.subtitle, a.total == b.total,
+              a.items.count == b.items.count else { return false }
+        return zip(a.items, b.items).allSatisfy { x, y in
+            x.id == y.id
+                && x.userData?.played == y.userData?.played
+                && x.userData?.isFavorite == y.userData?.isFavorite
+                && x.userData?.playbackPositionTicks == y.userData?.playbackPositionTicks
+        }
+    }
 }
 
 @MainActor
@@ -70,6 +79,7 @@ final class HomeModel {
     @ObservationIgnored private var reloadPending = false
 
     func load(_ session: UserSession, usage: [String: Double] = [:], hidden: Set<String> = [], continueWatching: ContinueWatchingFilter = .init(),
+              playedNow: [String: Bool] = [:], clearedResume: Set<String> = [],
               collections: BaseItem? = nil, knownViews: [BaseItem] = [], catalog: SearchCatalog? = nil) async {
         if isLoading {
             reloadPending = true
@@ -80,18 +90,45 @@ final class HomeModel {
         repeat {
             reloadPending = false
             await performLoad(session, usage: usage, hidden: hidden, continueWatching: continueWatching,
+                              playedNow: playedNow, clearedResume: clearedResume,
                               collections: collections, knownViews: knownViews, catalog: catalog)
         } while reloadPending
     }
 
+    /// Reconciles Continue Watching and Next Up synchronously (0 ms) after
+    /// Mark Watched, Remove from Continue Watching, or Start Over Next Time.
+    func applyLocalOverrides(playedNow: [String: Bool], clearedResume: Set<String>, continueWatching: ContinueWatchingFilter) {
+        var updated: [BrowseSection] = []
+        for var section in sections {
+            switch section.id {
+            case "resume":
+                section.items = continueWatching.apply(section.items).filter {
+                    !(playedNow[$0.id] ?? $0.isPlayed) && !clearedResume.contains($0.id)
+                }
+                section.total = section.items.count
+                if !section.items.isEmpty { updated.append(section) }
+            case "nextup":
+                section.items = section.items.filter { !(playedNow[$0.id] ?? $0.isPlayed) }
+                section.total = section.items.count
+                if !section.items.isEmpty { updated.append(section) }
+            default:
+                updated.append(section)
+            }
+        }
+        if updated != sections { sections = updated }
+    }
+
     private func performLoad(_ session: UserSession, usage: [String: Double], hidden: Set<String>,
-                             continueWatching: ContinueWatchingFilter, collections: BaseItem?,
+                             continueWatching: ContinueWatchingFilter,
+                             playedNow: [String: Bool], clearedResume: Set<String>,
+                             collections: BaseItem?,
                              knownViews: [BaseItem], catalog: SearchCatalog?) async {
         let key = "home-\(session.id)"
         shelves.cacheKey = "home-lines-\(session.id)"
         if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key), !cached.isEmpty {
             BlurHashCache.shared.prewarm(cached.flatMap(\.items))
             sections = cached
+            applyLocalOverrides(playedNow: playedNow, clearedResume: clearedResume, continueWatching: continueWatching)
             LaunchClock.markFirstContent()
         }
         await shelves.restore()
@@ -107,11 +144,13 @@ final class HomeModel {
 
                 let views = try await viewsTask
                 var rows: [BrowseSection] = []
-                let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
+                let resumeItems = continueWatching.apply((try? await resume.items) ?? []).filter {
+                    !(playedNow[$0.id] ?? $0.isPlayed) && !clearedResume.contains($0.id)
+                }
                 if !resumeItems.isEmpty {
                     rows.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .poster, total: resumeItems.count))
                 }
-                let nextItems = (try? await nextUp.items) ?? []
+                let nextItems = ((try? await nextUp.items) ?? []).filter { !(playedNow[$0.id] ?? $0.isPlayed) }
                 if !nextItems.isEmpty {
                     rows.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count))
                 }
@@ -119,11 +158,12 @@ final class HomeModel {
             }
             if !actNow.isEmpty {
                 BlurHashCache.shared.prewarm(actNow.flatMap(\.items))
-                // Keep any already-cached Discover sections (arrivals/playlists) in place until Phase 2 finishes.
-                let merged = actNow + sections.filter { !$0.isActNow }
-                if merged != sections { sections = merged }
                 LaunchClock.markFirstContent()
             }
+            // Always reconcile Phase 1 rows (even when Continue Watching / Next Up
+            // just became empty) while keeping already-cached Discover sections in place.
+            let merged = actNow + sections.filter { !$0.isActNow }
+            if merged != sections { sections = merged }
             error = nil
             localNetworkBlocked = false
 
@@ -348,7 +388,11 @@ struct HomeView: View {
             await reload()
             app.queue.candidates = model.sections.first { $0.id == "nextup" }?.items ?? []
         }
-        // Something marked watched: Continue Watching and Next Up move on.
+        // Local mutations update Continue Watching and Next Up immediately (0 ms).
+        .onChange(of: app.localStateChanges) { _, _ in
+            model.applyLocalOverrides(playedNow: app.playedNow, clearedResume: app.clearedResume, continueWatching: app.continueWatchingFilter)
+        }
+        // Something marked watched or changed on the server: sync fresh rows.
         .onChange(of: app.contentChanges) { _, _ in Task { await reload() } }
         .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "home")
     }
@@ -356,14 +400,16 @@ struct HomeView: View {
     private func reload() async {
         guard let session = app.session else { return }
         await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries,
-                         continueWatching: app.continueWatchingFilter, collections: app.collectionLibraries.first,
-                         knownViews: app.libraries, catalog: app.searchIndex.snapshot)
+                         continueWatching: app.continueWatchingFilter, playedNow: app.playedNow, clearedResume: app.clearedResume,
+                         collections: app.collectionLibraries.first, knownViews: app.libraries, catalog: app.searchIndex.snapshot)
     }
 
     private func near(_ id: String) {
         guard let client = app.session?.client else { return }
         let catalog = app.searchIndex.snapshot
-        Task { await model.shelves.near(id, client: client, catalog: catalog) }
+        let played = app.playedNow
+        let favorites = app.favoriteNow
+        Task { await model.shelves.near(id, client: client, catalog: catalog, playedNow: played, favoriteNow: favorites) }
     }
 
     @ViewBuilder private var status: some View {
@@ -508,7 +554,7 @@ struct ItemContextMenu: View {
         Button(item.kind == .episode ? "Episode Details" : "See Details", systemImage: "info.circle") { navigate(.item(item)) }
         if item.kind.isPlayable {
             Button("Play", systemImage: "play.fill") { app.play(item) }
-            if item.resumePosition != nil {
+            if app.hasResume(item) {
                 Button("Start Over", systemImage: "gobackward") { app.play(item, resume: false) }
                 Button("Start Over Next Time", systemImage: "arrow.counterclockwise") { app.startOverNextTime(item) }
                 Button("Remove from Continue Watching", systemImage: "minus.circle") { app.removeFromContinueWatching(item) }
@@ -516,13 +562,13 @@ struct ItemContextMenu: View {
             Button(app.queue.contains(item.id) ? "Remove from Queue" : "Add to Queue",
                    systemImage: app.queue.contains(item.id) ? "text.badge.checkmark" : "text.badge.plus") { app.toggleQueue(item) }
         }
-        let played = app.playedNow[item.id] ?? item.isPlayed
+        let played = app.isPlayed(item)
         Button(played ? "Mark Unwatched" : "Mark Watched", systemImage: played ? "eye.slash" : "eye") {
             app.setPlayed(item, !played)
         }
-        Button(item.isFavorite ? "Remove Favorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
-            guard let client = app.session?.client else { return }
-            Task { try? await client.setFavorite(!item.isFavorite, itemId: item.id) }
+        let favorite = app.isFavorite(item)
+        Button(favorite ? "Remove Favorite" : "Favorite", systemImage: favorite ? "heart.slash" : "heart") {
+            app.setFavorite(item, !favorite)
         }
     }
 }

@@ -190,7 +190,7 @@ final class CompanionBridge {
             }
             let items: [BaseItem]
             if !snapshot.isEmpty {
-                items = Array(snapshot.filter(filter, limit: 24, playedNow: app.playedNow))
+                items = Array(snapshot.filter(filter, limit: 24, playedNow: app.playedNow, favoriteNow: app.favoriteNow))
             } else {
                 var q = filter.query
                 q.limit = 60

@@ -50,7 +50,8 @@ private struct OnboardingHeader: View {
                     .foregroundStyle(theme.secondaryText)
             }
             Text(title)
-                .font(.system(size: Layout.pageTitle, weight: .bold))
+                .font(.pageTitle)
+                .tracking(BumperFonts.Tracking.pageTitle)
                 .foregroundStyle(theme.primaryText)
             Text(lede)
                 .font(.sectionTitle)

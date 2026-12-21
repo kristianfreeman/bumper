@@ -65,6 +65,7 @@ extension View {
             .environment(\.jellyfin, app.session?.client)
             .environment(\.hideSpoilers, app.settings.hideSpoilers)
             .environment(\.playedNow, app.playedNow)
+            .environment(\.clearedResume, app.clearedResume)
             .environment(\.downloadStore, app.downloads)
             .preferredColorScheme(app.themes.theme.colorScheme)
             .tint(app.themes.theme.accent)

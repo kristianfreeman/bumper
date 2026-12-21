@@ -426,7 +426,7 @@ public struct SearchCatalog: Sendable {
 
     /// Evaluates a `CollectionFilter` locally against the catalog (0 ms) so
     /// understood smart-search rows render immediately without another server hop.
-    public func filter(_ filter: CollectionFilter, limit: Int = 40, now: Date = .now, playedNow: [String: Bool] = [:]) -> [BaseItem] {
+    public func filter(_ filter: CollectionFilter, limit: Int = 40, now: Date = .now, playedNow: [String: Bool] = [:], favoriteNow: [String: Bool] = [:]) -> [BaseItem] {
         guard !entries.isEmpty else { return [] }
         let allowedKinds = Set(filter.base.includeItemTypes)
         let genreAliases: Set<String> = {
@@ -447,9 +447,10 @@ public struct SearchCatalog: Sendable {
             if !allowedKinds.isEmpty, !allowedKinds.contains(item.kind) { continue }
 
             let isPlayed = playedNow[item.id] ?? item.isPlayed
+            let isFavorite = favoriteNow[item.id] ?? item.isFavorite
             if filter.watched == .unwatched, isPlayed { continue }
             if filter.watched == .watched, !isPlayed { continue }
-            if filter.favourites, !item.isFavorite { continue }
+            if filter.favourites, !isFavorite { continue }
 
             if !genreAliases.isEmpty, entry.genresLower.isDisjoint(with: genreAliases) { continue }
             if let decade = filter.decade {

@@ -169,17 +169,42 @@ final class AppModel {
     /// Watched or not, as set here, by item: every card shows it at once
     /// (before the server answers or any page reloads).
     private(set) var playedNow: [String: Bool] = [:]
+    /// Favourite or not, as set here, by item.
+    private(set) var favoriteNow: [String: Bool] = [:]
+    /// Items whose resume position was cleared locally ("Start Over Next Time"
+    /// or marked watched): progress bars and Continue Watching drop them at once.
+    private(set) var clearedResume: Set<String> = []
+    /// Bumps synchronously on every local watched/favourite/resume mutation so
+    /// every open list reconciles in 0 ms before the server round trip returns.
+    private(set) var localStateChanges = 0
     /// Counts changes to what the pages show — something marked watched,
     /// something added on the server, back in the app after a while: Home
     /// and an open library or collection reload quietly on each.
     private(set) var contentChanges = 0
 
+    func isPlayed(_ item: BaseItem) -> Bool { playedNow[item.id] ?? item.isPlayed }
+    func isFavorite(_ item: BaseItem) -> Bool { favoriteNow[item.id] ?? item.isFavorite }
+    func hasResume(_ item: BaseItem) -> Bool { !clearedResume.contains(item.id) && !isPlayed(item) && item.resumePosition != nil }
+
     /// Marks an item watched or not — the one way the app does it.
     func setPlayed(_ item: BaseItem, _ played: Bool) {
         playedNow[item.id] = played
+        if played { clearedResume.insert(item.id) }
+        localStateChanges += 1
         guard let client = session?.client else { return }
         Task {
             try? await client.setPlayed(played, itemId: item.id)
+            contentChanges += 1
+        }
+    }
+
+    /// Marks an item favourite or not — updates lists and menus immediately.
+    func setFavorite(_ item: BaseItem, _ favorite: Bool) {
+        favoriteNow[item.id] = favorite
+        localStateChanges += 1
+        guard let client = session?.client else { return }
+        Task {
+            try? await client.setFavorite(favorite, itemId: item.id)
             contentChanges += 1
         }
     }
@@ -203,6 +228,7 @@ final class AppModel {
     func removeFromContinueWatching(_ item: BaseItem) {
         removedFromContinueWatching[item.id] = .now
         saveRemoved()
+        localStateChanges += 1
         Task { await syncContinueWatching() }
         contentChanges += 1
     }
@@ -210,6 +236,8 @@ final class AppModel {
     /// Keeps it in Continue Watching, from the start: the server forgets
     /// where it was left.
     func startOverNextTime(_ item: BaseItem) {
+        clearedResume.insert(item.id)
+        localStateChanges += 1
         guard let client = session?.client else { return }
         Task {
             try? await client.updatePlaybackPosition(itemId: item.id, ticks: 0, lastPlayed: item.userData?.lastPlayedDate ?? .now)
@@ -606,6 +634,9 @@ final class AppModel {
         let client = session.client
         Task { try? await client.logout() }
         accounts.signOut(session.account.id)
+        playedNow.removeAll()
+        favoriteNow.removeAll()
+        clearedResume.removeAll()
         self.session = nil
         Task { await ContentCache.shared.removeAll(); await searchIndex.clear() }
     }
@@ -618,6 +649,9 @@ final class AppModel {
     }
 
     func switchAccount(_ id: String) {
+        playedNow.removeAll()
+        favoriteNow.removeAll()
+        clearedResume.removeAll()
         session = accounts.switchTo(id)
     }
 
@@ -982,6 +1016,8 @@ final class AppModel {
     /// `sequence`: what plays after it, in turn (a playlist's rest).
     func play(_ item: BaseItem, resume: Bool = true, mediaSourceId: String? = nil, audioIndex: Int? = nil, subtitleIndex: Int? = nil,
               sequence: [BaseItem] = []) {
+        clearedResume.remove(item.id)
+        if removedFromContinueWatching.removeValue(forKey: item.id) != nil { saveRemoved() }
         if let cast = casting {
             TraceFile.write("cast", "play \(item.name ?? item.id) on \(cast.connectedTo ?? "?")")
             libraryUsage.recordPlay(item, libraries: libraries)

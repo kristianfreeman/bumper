@@ -87,7 +87,9 @@ struct PersonPage: View {
                 portrait
                 VStack(alignment: .leading, spacing: MastheadMetrics.lineGap) {
                     Text(name)
-                        .font(.pageTitleSmall).foregroundStyle(theme.primaryText)
+                        .font(.pageTitleSmall)
+                        .tracking(BumperFonts.Tracking.pageTitleSmall)
+                        .foregroundStyle(theme.primaryText)
                         .lineLimit(2).minimumScaleFactor(0.7)
                         .accessibilityIdentifier("person.name")
                     // The card's own role stands in until the counts arrive.

@@ -283,6 +283,12 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
         if let term = q["searchterm"]?.lowercased(), !term.isEmpty {
             items = items.filter { ($0.name ?? "").lowercased().contains(term) }
         }
+        if let start = q["namestartswithorgreater"]?.trimmingCharacters(in: .whitespaces).lowercased(), !start.isEmpty {
+            items = items.filter { sortKey($0.name ?? "") >= start }
+        }
+        if let prefix = q["namestartswith"]?.trimmingCharacters(in: .whitespaces).lowercased(), !prefix.isEmpty {
+            items = items.filter { sortKey($0.name ?? "").hasPrefix(prefix) }
+        }
         if let genres = q["genres"], !genres.isEmpty {
             let wanted = Set(genres.split(separator: "|").map(String.init))
             items = items.filter { !Set($0.genres ?? []).isDisjoint(with: wanted) }
@@ -312,10 +318,20 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
                 let x = (a.productionYear ?? 0, a.premiereDate ?? .distantPast), y = (b.productionYear ?? 0, b.premiereDate ?? .distantPast)
                 return ascending ? x < y : x > y
             }
-        case let s where s.contains("SortName"): items.sort { ($0.name ?? "") < ($1.name ?? "") }
+        case let s where s.contains("SortName"): items.sort { sortKey($0.name ?? "") < sortKey($1.name ?? "") }
         default: break
         }
         return items
+    }
+
+    /// Sort key matching Jellyfin's SortName (strips leading "The", "A", "An").
+    static func sortKey(_ name: String) -> String {
+        var s = name.trimmingCharacters(in: .whitespaces).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        for article in ["the ", "a ", "an "] where s.count > article.count && s.hasPrefix(article) {
+            s.removeFirst(article.count)
+            break
+        }
+        return s
     }
 
     /// Deterministic generated artwork: a gradient keyed by item id.

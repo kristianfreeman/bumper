@@ -184,14 +184,23 @@ public enum Layout {
 }
 
 extension Font {
+    // Display titles (page titles, section titles, and large masthead/detail
+    // titles via `TitleArt`) use bundled Geologica in heavy Black/ExtraBold
+    // weights. Everything else — body, ledes, cards, list lines, labels,
+    // buttons, tabs, settings, and metadata — stays on the system font.
+    //
     // The Mac's text styles run a size or two below iOS's (caption is 10 pt
     // there, body 13): on the Mac these follow the TV app on the Mac instead —
-    // 13 pt to read, 11 pt for what's under it, ~21 pt row titles.
+    // 13 pt to read, 11 pt for what's under it, ~22 pt row titles.
 
     /// A page's name ("Home", "Movies").
-    public static var pageTitle: Font { .system(size: Layout.pageTitle, weight: .bold) }
+    public static var pageTitle: Font {
+        BumperFonts.display(size: Layout.pageTitle, weight: .black, relativeTo: .largeTitle)
+    }
     /// A page's name where the page is about one thing ("Thrillers", an album).
-    public static var pageTitleSmall: Font { .system(size: Layout.pageTitleSmall, weight: .bold) }
+    public static var pageTitleSmall: Font {
+        BumperFonts.display(size: Layout.pageTitleSmall, weight: .black, relativeTo: .largeTitle)
+    }
     /// A list line's name ("Because You Watched Heat").
     public static var lineTitle: Font {
         switch Layout.device {
@@ -214,11 +223,11 @@ extension Font {
     }
     /// A collection's title on a page ("Pick up where you left off").
     public static var sectionTitle: Font {
-        switch Layout.device {
-        case .phone: .headline
-        case .mac: .system(size: 21, weight: .bold)
-        default: .title3.weight(.bold)
-        }
+        BumperFonts.display(
+            size: Layout.pick(tv: 44, mac: 22, pad: 24, phone: 20),
+            weight: .extrabold,
+            relativeTo: Layout.device == .phone ? .headline : .title3
+        )
     }
     /// The line under a collection's title.
     public static var sectionSubtitle: Font {
