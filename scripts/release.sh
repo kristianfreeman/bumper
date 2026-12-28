@@ -24,6 +24,12 @@ echo "$(xcodebuild -version | head -1) at ${DEVELOPER_DIR%/Contents/Developer}"
 VERSION=$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml | head -1)
 grep -q "^## ${VERSION//./\\.}\$" CHANGELOG.md || { echo "CHANGELOG.md has no '## $VERSION' entry: write what changed first"; exit 1; }
 echo "version $VERSION"
+if [[ -z "${SKIP_GATE:-}" && -z "${ARCHIVES:-}" ]]; then
+  echo "== pre-release gate (ui-lint, runtime-lint, fast + WAN chaos)"
+  scripts/ui-lint.py
+  scripts/runtime-lint.py
+  scripts/test.sh fast
+fi
 OUT="build/release/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$OUT"
 # Every upload needs a build number App Store Connect hasn't seen: the time
 # it was built (always increasing), the same for all three apps and the Top Shelf.

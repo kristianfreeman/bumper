@@ -73,7 +73,8 @@ final class VLCFloating {
         let object = controller as AnyObject
         if object.responds(to: NSSelectorFromString("avPipController")),
            let system = (controller as? NSObject)?.value(forKey: "avPipController") as? AVPictureInPictureController {
-            system.canStartPictureInPictureAutomaticallyFromInline = true
+            // Video does not automatically background into Picture in Picture.
+            system.canStartPictureInPictureAutomaticallyFromInline = false
             let relay = RestoreRelay(original: system.delegate) { [weak self] done in
                 nonisolated(unsafe) let done = done
                 Task { @MainActor in

@@ -2,6 +2,7 @@
 @testable import AppFeatures
 import AppCore
 import CoreGraphics
+import Foundation
 import JellyfinAPI
 import JellyfinMocks
 import PlaybackCore
@@ -297,6 +298,105 @@ extension OnScreen {
             await pip.restore()                                              // the floating window's restore button
             try await screen.wait(for: "player.surface")
             #expect(screen.engines.count == 1, "it should come back to the same playback, not start again")
+        }
+
+        // MARK: Remote playback resilience
+
+        /// Signs the screen's app into the in-process mock using a non-local
+        /// hostname (`remote.jellyfin.example`) so `!url.isOnLocalNetwork` is
+        /// true and remote fallback/cancellation paths execute.
+        private func switchToRemoteServer(_ screen: Screen) {
+            let remote = ServerRecord(id: "remote-mock", name: "Remote Mock", url: MockJellyfinProtocol.remoteBaseURL, version: "10.11.11")
+            screen.app.didSignIn(screen.app.accounts.signIn(server: remote, result: MockJellyfinProtocol.authenticationResult))
+        }
+
+        @Test func backingOutWhileRemoteVLCLoadsDoesNotSpawnZombieHLSFallback() async throws {
+            let screen = Screen.player([], size: Screen.wide)
+            switchToRemoteServer(screen)
+            screen.nextEngine = { $0.holdsLoading = true }
+
+            let item = try await #require(screen.app.session?.client).item(id: "media-1")          // MKV → VLCKit direct play
+            screen.app.play(item, resume: false)
+            try await screen.waitUntil("VLC engine loading") { screen.engine?.kind == .vlc && screen.engine?.status == .loading }
+            #expect(screen.engine?.plan?.url.isOnLocalNetwork == false)
+
+            // User backs out while still loading: must cancel cleanly without
+            // triggering `planTranscode()` or creating a zombie `NativeEngine`.
+            screen.app.playback = nil
+            try await screen.waitUntilGone("player.surface")
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(screen.engines.count == 1, "cancellation must never fall back to a second engine")
+            #expect(screen.engines.first?.kind == .vlc)
+            #expect(screen.engines.first?.status == .idle)
+            #expect(screen.app.player == nil)
+        }
+
+        @Test func remoteDirectPlayFailureFallsBackToHLSAndNeverBouncesBackToVLC() async throws {
+            struct DirectPlayFailed: Error, LocalizedError {
+                var errorDescription: String? { "Simulated remote direct-play failure" }
+            }
+            let screen = Screen.player([], size: Screen.wide)
+            switchToRemoteServer(screen)
+            screen.nextEngine = { engine in
+                if engine.kind == .vlc { engine.failLoadWith = DirectPlayFailed() }
+            }
+
+            let item = try await #require(screen.app.session?.client).item(id: "media-1")          // MKV → VLCKit direct play
+            screen.app.play(item, resume: false)
+            try await screen.waitUntil("HLS fallback playing") {
+                screen.engines.count == 2 && screen.engine?.kind == .native && screen.engine?.status == .playing
+            }
+            #expect(screen.engine?.plan?.method == .transcode)
+
+            // If the server HLS fallback also fails mid-play, surface the error
+            // instead of bouncing back to raw VLC direct play.
+            screen.engine?.failRuntime("Simulated HLS failure")
+            try await screen.wait(forText: "Can’t Play This")
+            #expect(screen.engines.count == 2, "must not bounce back to a third VLC engine")
+            #expect(screen.engines.map(\.kind) == [.vlc, .native])
+        }
+
+        // MARK: Backgrounding policy (audio yes, video no)
+
+        @Test func backgroundingPausesVideoAndBlocksResumeUntilForeground() async throws {
+            let screen = Screen.player(Self.play, size: Screen.wide)
+            let player = try await screen.playerController()
+            try await screen.waitUntil("video playing") { screen.engine?.status == .playing }
+
+            screen.app.enterBackground()
+            #expect(screen.engine?.status == .paused, "video must pause when app enters background")
+
+            // Remote/lock-screen play while backgrounded must not resume video.
+            player.play()
+            #expect(screen.engine?.status == .paused)
+
+            screen.app.enterForeground()
+            player.play()
+            #expect(screen.engine?.status == .playing)
+        }
+
+        @Test func backgroundingWhileVideoLoadsCancelsLoad() async throws {
+            let screen = Screen.player(Self.play, size: Screen.wide)
+            screen.nextEngine = { $0.holdsLoading = true }
+            try await screen.waitUntil("video preparing") { screen.engine?.status == .loading && screen.app.player != nil }
+
+            screen.app.enterBackground()
+            try await screen.waitUntil("player closed on background") { screen.app.playback == nil }
+            #expect(screen.engine?.status == .idle)
+        }
+
+        @Test func backgroundingKeepsMusicPlaying() async throws {
+            let screen = Screen(route: "music:music-0", http: true, size: Screen.wide)
+            let songs = try await #require(screen.app.session?.client).items(ItemQuery(includeItemTypes: [.audio], limit: 3)).items
+            let track = try #require(songs.first)
+            screen.app.playMusic([track], from: "Test Album", show: false)
+            let music = try #require(screen.app.music)
+            #expect(music.isPlaying)
+
+            screen.app.enterBackground()
+            #expect(music.isPlaying, "music must continue playing in the background")
+            #expect(screen.app.music === music)
+            screen.app.stopMusic()
         }
     }
 }

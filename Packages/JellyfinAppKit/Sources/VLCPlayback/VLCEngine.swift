@@ -56,14 +56,19 @@ public final class VLCEngine: PlayerEngine {
     @ObservationIgnored private var firstFrameSpan: Span?
     @ObservationIgnored private var loggedBadClock = false
     @ObservationIgnored private var heldAtStart = false
-    @ObservationIgnored private var started: CheckedContinuation<Void, any Error>?
+    @ObservationIgnored private let started = PendingThrowingContinuation<Void>()
     @ObservationIgnored private var sawOpening = false
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var lastBuffering: Float = 0
-    @ObservationIgnored private var seekWaiter: (target: Duration, continuation: CheckedContinuation<Void, Never>)?
+    @ObservationIgnored private var seekTarget: Duration?
+    @ObservationIgnored private let seekWaiter = PendingContinuation<Void>(fallback: ())
     @ObservationIgnored private var hasPlayed = false
     /// Stopped on purpose, to open the item again (not its end).
     @ObservationIgnored private var reopening = false
+    @ObservationIgnored private var reopenTask: Task<Void, Never>?
+    @ObservationIgnored private var startTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var heldReleaseTask: Task<Void, Never>?
+    @ObservationIgnored private var routeCheckTask: Task<Void, Never>?
     /// Whether it should be playing: what a reopen goes back to.
     @ObservationIgnored private var wantsPlay = false
     /// When it was paused: a connection left that long may be gone.
@@ -91,9 +96,12 @@ public final class VLCEngine: PlayerEngine {
     @ObservationIgnored private var resynced = false
     /// Opened held (`:start-paused`, prepared ahead of Play).
     @ObservationIgnored private var openedHeld = false
-    @ObservationIgnored private var routeObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var routeObservers: [any NSObjectProtocol] = []
 
     private static let log = Perf.logger("vlc-engine")
+    /// Serial queue for releasing `VLCMediaPlayer` off-main after proxy streams
+    /// are closed, so rapid open/close churn never piles up concurrent teardowns.
+    private static let teardownQueue = DispatchQueue(label: "vlc.teardown", qos: .utility)
 
     public init(subtitleStyle: VLCSubtitleStyle) {
         // Diagnostics: `-vlcPlayerOptions "opt1=x opt2"` (A/B-testing
@@ -147,7 +155,7 @@ public final class VLCEngine: PlayerEngine {
         #endif
         stats.engineName = "VLCKit"
         routeObservers = AudioRoute.changes.map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            return NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.audioRouteChanged() }
             }
         }
@@ -189,40 +197,55 @@ public final class VLCEngine: PlayerEngine {
     /// from 0:00 (every reopen: a long pause, the software decoder, AirPlay).
     /// So: stop, wait for it, then open.
     private func reopen(at: Duration, autoplay: Bool) {
-        guard var next = plan else { return }
+        guard !reopening, player != nil, var next = plan else { return }
         next.startPosition = at
         reopening = true
         statsTask?.cancel()
+        startTimeoutTask?.cancel()
+        heldReleaseTask?.cancel()
         markReopening()
-        Task { [weak self] in
+        // Drop any stalled loopback/upstream relay first so VLC's stop finishes
+        // in milliseconds instead of waiting on a dead WAN socket.
+        SeekHeadProxy.shared.cancelStreams(for: servedURL)
+        reopenTask?.cancel()
+        reopenTask = Task { [weak self] in
             guard let self else { return }
             // A stop that doesn't finish (VLC waiting on a stalled stream or
             // decoder — 36 s on a Bedroom TV) leaves this player unusable: a
             // new item opened on it never starts. Say so, and the player
             // starts again on a fresh one.
             guard await self.stopAndWait() else {
+                guard !Task.isCancelled, self.player != nil else { return }
                 TraceFile.write("vlc", "the stop didn't finish in 3 s: this player is stuck")
                 self.reopening = false
                 self.status = .failed("Playback stopped responding")
                 return
             }
-            try? await self.load(next, autoplay: autoplay)
+            guard !Task.isCancelled, self.player != nil else { return }
+            do {
+                try await self.load(next, autoplay: autoplay)
+            } catch is CancellationError {
+                self.reopening = false
+            } catch {
+                self.reopening = false
+                guard self.player != nil else { return }
+                self.status = .failed(error.localizedDescription)
+            }
         }
     }
 
-    @ObservationIgnored private var stopped: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private let stopped = PendingContinuation<Bool>(fallback: false)
 
     /// `player.stop()`, and back once VLC says it has: true, or false when
     /// it hasn't after 3 s.
     private func stopAndWait() async -> Bool {
         await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             guard let player else { c.resume(returning: true); return }
-            stopped = c
+            stopped.store(c)
             player.stop()
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
-                self?.stopped?.resume(returning: false)
-                self?.stopped = nil
+                self?.stopped.resume(returning: false)
             }
         }
     }
@@ -285,8 +308,9 @@ public final class VLCEngine: PlayerEngine {
         } else {
             url = plan.url
         }
+        guard !Task.isCancelled, let player else { throw CancellationError() }
         servedURL = url
-        guard let player, let media = VLCMedia(url: url) else { throw VLCEngineError.cannotOpen }
+        guard let media = VLCMedia(url: url) else { throw VLCEngineError.cannotOpen }
         // On the chosen audio track, with no subtitle until the player
         // selects one. (No `:start-time`: VLC 4 makes it the clip's in-point,
         // so the clock, the length and every later seek become relative to
@@ -369,7 +393,7 @@ public final class VLCEngine: PlayerEngine {
         player.media = media
 
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-            started = c
+            started.store(c)
             player.play()
             if Silence.on { player.audio?.isMuted = true }
             startSeekResent = false
@@ -377,14 +401,17 @@ public final class VLCEngine: PlayerEngine {
                 startTarget = plan.startPosition
                 player.time = VLCTime(int: Int32(clamping: Int64(plan.startPosition.milliseconds)))
             }
-            Task { [weak self] in                     // never hang a play request
+            startTimeoutTask?.cancel()
+            startTimeoutTask = Task { [weak self] in  // never hang a play request
                 try? await Task.sleep(for: .seconds(20))
-                guard let self, self.loadGeneration == generation, self.started != nil else { return }
+                guard !Task.isCancelled, let self, self.loadGeneration == generation, self.started.isPending else { return }
                 let readBytes = self.player?.media?.statistics.readBytes ?? 0
                 let vlcState = self.player?.state.rawValue ?? -1
                 TraceFile.write("vlc", "start timed out after 20 s (state \(vlcState), buffering \(Int(self.lastBuffering * 100))%, read \(readBytes) B, startsPaused \(self.startsPaused))")
+                SeekHeadProxy.shared.cancelStreams(for: self.servedURL)
+                self.player?.stop()
+                self.status = .failed(VLCEngineError.timedOut.localizedDescription)
                 self.finishStart(throwing: VLCEngineError.timedOut)
-                self.stop()
             }
         }
         startStats()
@@ -410,15 +437,24 @@ public final class VLCEngine: PlayerEngine {
     }
 
     private func finishStart(throwing error: (any Error)? = nil) {
-        guard let c = started else { return }
-        started = nil
-        if let error { c.resume(throwing: error) } else { c.resume() }
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        heldReleaseTask?.cancel()
+        heldReleaseTask = nil
+        if let error {
+            started.resume(throwing: error)
+        } else {
+            started.resume(returning: ())
+        }
     }
 
     // MARK: Transport
 
     public func play() {
         wantsPlay = true
+        if servedURL?.host() == "127.0.0.1" {
+            Task { await SeekHeadProxy.shared.ensureListening() }
+        }
         if let since = pausedAt, Date.now.timeIntervalSince(since) > Self.staleAfter, status == .paused {
             TraceFile.write("vlc", "paused \(Int(Date.now.timeIntervalSince(since) / 60)) min: again from \(Int(currentTime.seconds)) s on a new connection")
             reopen(at: currentTime, autoplay: true)
@@ -446,8 +482,8 @@ public final class VLCEngine: PlayerEngine {
         guard let player else { return }
         let span = Span(.seekLatency)
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            seekWaiter?.continuation.resume()            // a newer seek supersedes
-            seekWaiter = (time, c)
+            seekTarget = time
+            seekWaiter.store(c)                          // a newer seek supersedes
             player.time = VLCTime(int: Int32(clamping: Int64(time.milliseconds)))
             Task { [weak self] in                         // bounded: never wedge the UI
                 try? await Task.sleep(for: .seconds(3))
@@ -459,10 +495,10 @@ public final class VLCEngine: PlayerEngine {
     }
 
     private func finishSeek(target: Duration) {
-        guard let waiter = seekWaiter, waiter.target == target else { return }
-        seekWaiter = nil
+        guard seekTarget == target, seekWaiter.isPending else { return }
+        seekTarget = nil
         lastSeekFrameAt = .now
-        waiter.continuation.resume()
+        seekWaiter.resume(returning: ())
     }
 
     public func stop() {
@@ -472,21 +508,42 @@ public final class VLCEngine: PlayerEngine {
         #endif
         for observer in routeObservers { NotificationCenter.default.removeObserver(observer) }
         routeObservers.removeAll()
+        reopenTask?.cancel()
+        reopenTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        heldReleaseTask?.cancel()
+        heldReleaseTask = nil
+        routeCheckTask?.cancel()
+        routeCheckTask = nil
         statsTask?.cancel()
         statsTask = nil
-        seekWaiter?.continuation.resume()
-        seekWaiter = nil
+        thumbnailer?.delegate = nil
+        thumbnailer?.cancel()
+        thumbnailer = nil
+        thumbnailWaiter.cancel()
+        seekTarget = nil
+        seekWaiter.cancel()
+        stopped.cancel()
         finishStart(throwing: CancellationError())
+        let dyingURL = servedURL
+        servedURL = nil
+        SeekHeadProxy.shared.cancelStreams(for: dyingURL)
         if let p = player {
             player = nil
             p.delegate = nil
-            p.drawable = nil
-            // Stop and release off the main actor: libvlc_media_player_release
-            // joins the input thread, which on a stalled remote socket would
-            // otherwise block main until the OS watchdog kills the app.
-            nonisolated(unsafe) let dying = p
-            DispatchQueue.global(qos: .utility).async {
-                dying.stop()
+            // Keep `surface` alive until `VLCMediaPlayer` has fully stopped
+            // and released its video output off-main, then drop `surface` back
+            // on the main thread so UIView/NSView never deallocates off-main.
+            nonisolated(unsafe) let dying: VLCMediaPlayer? = p
+            let retainedSurface = surface
+            Self.teardownQueue.async {
+                var ref = dying
+                ref?.stop()
+                ref = nil
+                DispatchQueue.main.async {
+                    _ = retainedSurface
+                }
             }
         }
         status = .idle
@@ -556,13 +613,17 @@ public final class VLCEngine: PlayerEngine {
     // MARK: Scrub thumbnails
 
     @ObservationIgnored private var thumbnailer: VLCMediaThumbnailer?
-    @ObservationIgnored private var thumbnailWaiter: CheckedContinuation<CGImage?, Never>?
+    @ObservationIgnored private let thumbnailWaiter = PendingContinuation<CGImage?>(fallback: nil)
     @ObservationIgnored private let thumbnailEvents = ThumbnailEvents()
 
     /// One at a time (each opens the stream); a newer request replaces a
-    /// waiting one, so dragging never builds a backlog.
+    /// waiting one, so dragging never builds a backlog. Skipped on remote WAN
+    /// streams (trickplay sheets cover scrubbing there without spawning extra
+    /// libvlc instances, hardware decoders, and parallel HTTP streams).
     public func thumbnail(at time: Duration) async -> CGImage? {
-        guard let plan, let media = VLCMedia(url: servedURL ?? plan.url) else { return nil }
+        guard let plan, player != nil else { return nil }
+        if !plan.url.isFileURL && !plan.url.isOnLocalNetwork { return nil }
+        guard let media = VLCMedia(url: servedURL ?? plan.url) else { return nil }
         if Self.isMatroska(plan.mediaSource.container) { media.addOption(":demux=mkv_trusted") }
         // AVI: FFmpeg's reader. VLC's own works out display times from the
         // decode times AVI carries, and with packed-B-frame DivX/Xvid (most
@@ -585,15 +646,12 @@ public final class VLCEngine: PlayerEngine {
         let tenBitH264 = h264 && (video?.bitDepth ?? 8) > 8
         if Self.isMPEG4Part2(video?.codec) || interlacedH264 || tenBitH264 || softwareDecode { media.addOption(":codec=avcodec") }   // see load()
         media.addOption(":no-audio")
+        thumbnailer?.delegate = nil
         thumbnailer?.cancel()
-        thumbnailWaiter?.resume(returning: nil)
+        thumbnailer = nil
+        thumbnailWaiter.cancel()
         return await withCheckedContinuation { continuation in
-            thumbnailWaiter = continuation
-            thumbnailEvents.done = { [weak self] image in
-                guard let self, let waiter = self.thumbnailWaiter else { return }
-                self.thumbnailWaiter = nil
-                waiter.resume(returning: image)
-            }
+            thumbnailWaiter.store(continuation)
             let t = VLCMediaThumbnailer(media: media, andDelegate: thumbnailEvents)
             t.thumbnailWidth = 480
             t.thumbnailHeight = 270
@@ -601,6 +659,11 @@ public final class VLCEngine: PlayerEngine {
             t.preciseSeek = false
             t.hardwareDecodingEnabled = true
             thumbnailer = t
+            thumbnailEvents.done = { [weak self, weak t] source, image in
+                guard let self, let t, source === t, self.thumbnailer === t else { return }
+                self.thumbnailer = nil
+                self.thumbnailWaiter.resume(returning: image)
+            }
             t.fetchThumbnail()
         }
     }
@@ -629,14 +692,15 @@ public final class VLCEngine: PlayerEngine {
                 TraceFile.write("vlc", "opening seek didn't land (at \(Int(now.seconds)) s, asked \(Int(target.seconds)) s): again")
                 player.time = VLCTime(int: Int32(clamping: Int64(target.milliseconds)))
             }
-            if startsPaused && started != nil {
+            if startsPaused && started.isPending {
                 // Waiting for `:start-paused`'s `.paused` transition; guard
                 // against VLC 4 dropping `.paused` (e.g. after an opening seek)
                 // so a held start can never deadlock until the 20 s timeout.
                 let generation = loadGeneration
-                Task { [weak self] in
+                heldReleaseTask?.cancel()
+                heldReleaseTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(2500))
-                    guard let self, self.loadGeneration == generation, self.started != nil else { return }
+                    guard !Task.isCancelled, let self, self.loadGeneration == generation, self.started.isPending else { return }
                     TraceFile.write("vlc", "held start stayed playing without pausing: continuing")
                     self.startsPaused = false
                     self.status = .playing
@@ -648,20 +712,26 @@ public final class VLCEngine: PlayerEngine {
             finishStart()
             // The route is only true once sound plays (AirPlay reads as HDMI
             // before): read it again then, in case no notification says so.
-            Task { [weak self] in
+            routeCheckTask?.cancel()
+            routeCheckTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(800))
+                guard !Task.isCancelled else { return }
                 self?.audioRouteChanged()
             }
         case .paused:
             reopening = false
             status = .paused
             finishStart()
-        case .stopped, .stopping:
-            if state == .stopped, let c = stopped { stopped = nil; c.resume(returning: true) }
+        case .stopping:
+            // Wait for `.stopped` before tearing down or reopening so we never
+            // race VLC's own shutdown sequence.
+            break
+        case .stopped:
+            if stopped.resume(returning: true) { return }
             // VLC 4 often reports `.opening → .stopping → .stopped` (with no
             // `.error`) when a stream fails to connect or open. Fail fast
             // instead of sitting idle until the 20 s start timeout.
-            if state == .stopped, started != nil, !reopening, sawOpening {
+            if started.isPending, !reopening, sawOpening {
                 let message = "VLCKit could not open this stream"
                 TraceFile.write("vlc", "stopped while opening (no error state): failing start immediately")
                 Self.log.error("\(message, privacy: .public)")
@@ -695,7 +765,7 @@ public final class VLCEngine: PlayerEngine {
     fileprivate func bufferingChanged(_ progress: Float) {
         let prev = lastBuffering
         lastBuffering = progress
-        if started != nil, (progress == 0 && prev != 0) || (progress >= 1 && prev < 1) {
+        if started.isPending, (progress == 0 && prev != 0) || (progress >= 1 && prev < 1) {
             TraceFile.write("vlc", "buffering \(Int(progress * 100))%")
         }
     }
@@ -752,7 +822,7 @@ public final class VLCEngine: PlayerEngine {
         if duration == nil || duration == .zero, let length = Self.duration(player.media?.length), length > .zero { duration = length }
         // VLC reports the requested time straight away; the picture is back
         // once the clock moves on from it.
-        if let waiter = seekWaiter, now > waiter.target + .milliseconds(40), now < waiter.target + .seconds(2) { finishSeek(target: waiter.target) }
+        if let target = seekTarget, seekWaiter.isPending, now > target + .milliseconds(40), now < target + .seconds(2) { finishSeek(target: target) }
     }
 
     private func startStats() {
@@ -795,7 +865,7 @@ public final class VLCEngine: PlayerEngine {
         // seconds and the buffer to fill — and calling that a refusal
         // reopened the item mid-way, which then didn't start.
         guard !softwareDecode, !Self.decodesInSoftware(plan), status == .playing, plan?.mediaSource.videoStream != nil,
-              decoded < 30, seekWaiter == nil else { decoderStall = (decoded, 0); return }
+              decoded < 30, !seekWaiter.isPending else { decoderStall = (decoded, 0); return }
         if decoded != decoderStall.decoded || bitrate < 0.2 { decoderStall = (decoded, 0); return }
         decoderStall.seconds += 1
         guard decoderStall.seconds >= 6, plan != nil else { return }
@@ -864,15 +934,17 @@ public enum VLCEngineError: Error, LocalizedError {
 
 /// VLCMediaThumbnailer callbacks → main.
 private final class ThumbnailEvents: NSObject, VLCMediaThumbnailerDelegate, @unchecked Sendable {
-    nonisolated(unsafe) var done: (@MainActor (CGImage?) -> Void)?
+    nonisolated(unsafe) var done: (@MainActor (VLCMediaThumbnailer, CGImage?) -> Void)?
 
     func mediaThumbnailerDidTimeOut(_ mediaThumbnailer: VLCMediaThumbnailer) {
-        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.done?(nil) } }
+        nonisolated(unsafe) let source = mediaThumbnailer
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.done?(source, nil) } }
     }
 
     func mediaThumbnailer(_ mediaThumbnailer: VLCMediaThumbnailer, didFinishThumbnail thumbnail: CGImage) {
-        nonisolated(unsafe) let image = thumbnail
-        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.done?(image) } }
+        nonisolated(unsafe) let source = mediaThumbnailer
+        let image = thumbnail
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.done?(source, image) } }
     }
 }
 

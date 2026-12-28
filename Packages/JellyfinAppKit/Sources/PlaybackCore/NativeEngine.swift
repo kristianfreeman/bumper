@@ -44,6 +44,7 @@ public final class NativeEngine: PlayerEngine {
     @ObservationIgnored private var floating: NativeFloating?
     #endif
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var firstFrameSpan: Span?
     @ObservationIgnored private var audioGroup: AVMediaSelectionGroup?
@@ -141,6 +142,8 @@ public final class NativeEngine: PlayerEngine {
 
     private func observe(_ item: AVPlayerItem) {
         observations.removeAll()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
@@ -215,7 +218,8 @@ public final class NativeEngine: PlayerEngine {
                 TraceFile.write("native", "First frame in \(Int(ttff.milliseconds)) ms")
             }
         })
-        NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.status = .ended }
         }
     }
@@ -292,6 +296,8 @@ public final class NativeEngine: PlayerEngine {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         observations.removeAll()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
         metricsTask?.cancel()
         metricsTask = nil
         statsTask?.cancel()
@@ -368,7 +374,8 @@ private final class NativeFloating: NSObject, AVPictureInPictureControllerDelega
         super.init()
         controller.delegate = self
         #if os(iOS)
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        // Video does not automatically background into Picture in Picture.
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
         #endif
         possible = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
             let now = controller.isPictureInPicturePossible

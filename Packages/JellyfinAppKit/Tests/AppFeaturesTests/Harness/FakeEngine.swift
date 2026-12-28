@@ -40,9 +40,11 @@ final class FakeEngine: PlayerEngine {
     /// that can't float at all.
     @ObservationIgnored var pictureInPicture: PictureInPicture?
 
-    /// A slow start: `load` waits here until `finishLoading()`.
+    /// A slow start: `load` waits here until `finishLoading()` or `stop()`.
     @ObservationIgnored var holdsLoading = false
-    @ObservationIgnored private var loading: CheckedContinuation<Void, Never>?
+    /// Optional error `load` should throw (simulates remote direct-play failure).
+    @ObservationIgnored var failLoadWith: (any Error)?
+    @ObservationIgnored private let loading = PendingThrowingContinuation<Void>()
     /// What it was asked to open.
     @ObservationIgnored private(set) var plan: PlaybackPlan?
 
@@ -63,13 +65,22 @@ final class FakeEngine: PlayerEngine {
             activeSubtitleTrack = first.displayTitle
             drawnSubtitleStream = first.index
         }
-        if holdsLoading { await withCheckedContinuation { loading = $0 } }
+        if holdsLoading {
+            try await withCheckedThrowingContinuation { loading.store($0) }
+        }
+        if let error = failLoadWith {
+            status = .failed(error.localizedDescription)
+            throw error
+        }
         status = autoplay ? .playing : .paused
     }
 
     func finishLoading() {
-        loading?.resume()
-        loading = nil
+        loading.resume(returning: ())
+    }
+
+    func failRuntime(_ message: String) {
+        status = .failed(message)
     }
 
     func play() { status = .playing }
@@ -82,7 +93,7 @@ final class FakeEngine: PlayerEngine {
     }
     func setRate(_ rate: Float) { self.rate = rate }
     func stop() {
-        finishLoading()
+        loading.cancel()
         status = .idle
     }
     func setVolume(_ volume: Float) {}

@@ -23,26 +23,26 @@ jobs:
         run: sudo xcode-select -s /Applications/Xcode_27.0.app
 
       - name: Tools
-        run: brew install xcodegen meson ninja pkgconf
+        run: brew install xcodegen
 
-      # FFmpeg only rebuilds when the build script (pinned versions) changes.
-      - name: Cache FFmpeg
-        id: ffmpeg
+      # VLCKit only re-fetches when scripts/fetch-vlckit.sh changes.
+      - name: Cache VLCKit
+        id: vlckit
         uses: actions/cache@v4
         with:
           path: |
-            Vendor/FFmpeg.xcframework
-            Vendor/FFmpeg.VERSION
-          key: ffmpeg-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+            Vendor/VLCKit.xcframework
+            Vendor/VLCKit.VERSION
+          key: vlckit-${{ hashFiles('scripts/fetch-vlckit.sh') }}
 
-      - name: Build FFmpeg
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: scripts/build-ffmpeg.sh
+      - name: Fetch VLCKit
+        if: steps.vlckit.outputs.cache-hit != 'true'
+        run: scripts/fetch-vlckit.sh
 
       - name: Generate project
         run: xcodegen generate
 
-      - name: Fast + optimized unit tests (macOS)
+      - name: Fast + chaos + optimized unit tests (macOS)
         run: scripts/test.sh fast && scripts/test.sh perf
 
       - name: Unit tests (tvOS simulator)

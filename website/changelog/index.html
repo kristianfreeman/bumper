@@ -20,6 +20,21 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-7-4">
+<h2 id="v0-7-4">0.7.4</h2>
+<p>More reliable remote video playback and no background video drain.</p>
+<h3>Remote playback</h3>
+<ul>
+<li>Fixed crashes, freezes, and premature stops during remote video playback: the local stream proxy no longer drops paused or buffered streams after 20 seconds, uses half as much in-flight memory per connection, recovers its local port after backgrounding, and cancels upstream connections immediately when you stop or back out.</li>
+<li>Fixed a crash risk when stopping or switching away from VLCKit by keeping the video surface alive through serialized teardown and releasing it on the main thread, and eliminated continuation leaks on cancel, seek, reopen, and scrubbing.</li>
+<li>Fixed backing out of a slow-starting remote video from spawning an invisible server HLS transcode in the background, and stopped ASS/PGS subtitles or HLS errors from bouncing a working server fallback right back to broken raw VLC direct play.</li>
+<li>Stopped spawning extra parallel VLC thumbnail streams while scrubbing remote videos without trickplay.</li>
+</ul>
+<h3>Background playback</h3>
+<ul>
+<li>Video now pauses immediately when Bumper goes to the background (and cancels still-loading remote streams) instead of decoding video in the background, and automatic inline Picture in Picture on leaving the app is off. Music and audiobooks keep playing in the background as before.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-7-3">
 <h2 id="v0-7-3">0.7.3</h2>
 <p>Bolder display typography, live list updates, and an instant A–Z letter selector.</p>

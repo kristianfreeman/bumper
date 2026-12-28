@@ -424,6 +424,100 @@ struct PlanTranscodeTests {
     }
 }
 
+@Suite("Lifecycle primitives & fallback policy")
+struct LifecyclePrimitivesTests {
+    @MainActor
+    @Test func pendingContinuationAutoResumesOnOverwriteCancelAndDeinit() async {
+        // Overwrite resumes the first waiter with its fallback rather than leaking.
+        let holder = PendingContinuation<Int>(fallback: -1)
+        let first = Task { @MainActor in
+            await withCheckedContinuation { holder.store($0) }
+        }
+        await Task.yield()
+        let second = Task { @MainActor in
+            await withCheckedContinuation { holder.store($0) }
+        }
+        await Task.yield()
+        #expect(await first.value == -1)
+        #expect(holder.resume(returning: 42))
+        #expect(!holder.resume(returning: 99), "single-shot: second resume must be a no-op")
+        #expect(await second.value == 42)
+
+        // Deinit while pending resumes cleanly with fallback (no Swift continuation trap).
+        var ephemeral: PendingContinuation<Bool>? = PendingContinuation<Bool>(fallback: false)
+        let pending = Task { @MainActor in
+            await withCheckedContinuation { ephemeral?.store($0) }
+        }
+        await Task.yield()
+        ephemeral = nil
+        #expect(await pending.value == false)
+    }
+
+    @MainActor
+    @Test func pendingThrowingContinuationAutoCancelsOnOverwriteAndDeinit() async {
+        var holder: PendingThrowingContinuation<Void>? = PendingThrowingContinuation<Void>()
+        let first = Task { @MainActor in
+            try await withCheckedThrowingContinuation { holder?.store($0) }
+        }
+        await Task.yield()
+        let second = Task { @MainActor in
+            try await withCheckedThrowingContinuation { holder?.store($0) }
+        }
+        await Task.yield()
+        do {
+            try await first.value
+            Issue.record("expected overwritten continuation to throw CancellationError")
+        } catch is CancellationError {} catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        holder = nil
+        do {
+            try await second.value
+            Issue.record("expected deinit to cancel pending continuation")
+        } catch is CancellationError {} catch {
+            Issue.record("unexpected error: \(error)")
+        }
+    }
+
+    @Test func remoteFallbackPolicyBlocksCancellationStoppedAndBounceLoops() {
+        struct FakeFailure: Error {}
+
+        // Normal remote direct-play failure with transcoding allowed → fall back.
+        #expect(RemoteFallbackPolicy.shouldFallbackToTranscode(
+            error: FakeFailure(), engineKind: .vlc, planMethod: .directPlay,
+            isOnLocalNetwork: false, allowsTranscoding: true, isStopped: false
+        ))
+        // User backed out / cancelled → NEVER start a zombie HLS transcode.
+        #expect(!RemoteFallbackPolicy.shouldFallbackToTranscode(
+            error: CancellationError(), engineKind: .vlc, planMethod: .directPlay,
+            isOnLocalNetwork: false, allowsTranscoding: true, isStopped: false
+        ))
+        #expect(!RemoteFallbackPolicy.shouldFallbackToTranscode(
+            error: FakeFailure(), engineKind: .vlc, planMethod: .directPlay,
+            isOnLocalNetwork: false, allowsTranscoding: true, isStopped: true
+        ))
+        // Local network, transcoding off, or non-VLC → do not fall back.
+        #expect(!RemoteFallbackPolicy.shouldFallbackToTranscode(
+            error: FakeFailure(), engineKind: .vlc, planMethod: .directPlay,
+            isOnLocalNetwork: true, allowsTranscoding: true, isStopped: false
+        ))
+        #expect(!RemoteFallbackPolicy.shouldFallbackToTranscode(
+            error: FakeFailure(), engineKind: .vlc, planMethod: .directPlay,
+            isOnLocalNetwork: false, allowsTranscoding: false, isStopped: false
+        ))
+        #expect(!RemoteFallbackPolicy.shouldFallbackToTranscode(
+            error: FakeFailure(), engineKind: .native, planMethod: .directPlay,
+            isOnLocalNetwork: false, allowsTranscoding: true, isStopped: false
+        ))
+
+        // Native runtime failure and subtitle switches never bounce back after remote HLS fallback.
+        #expect(RemoteFallbackPolicy.shouldSwitchNativeFailureToVLC(fellBackToTranscode: false))
+        #expect(!RemoteFallbackPolicy.shouldSwitchNativeFailureToVLC(fellBackToTranscode: true))
+        #expect(RemoteFallbackPolicy.shouldSwitchSubtitleToVLC(fellBackToTranscode: false))
+        #expect(!RemoteFallbackPolicy.shouldSwitchSubtitleToVLC(fellBackToTranscode: true))
+    }
+}
+
 private extension Data {
     init(hex: String) {
         var bytes: [UInt8] = []

@@ -874,6 +874,27 @@ final class AppModel {
     }
 
     @ObservationIgnored private var lastForegroundRefresh: ContinuousClock.Instant = .now
+    /// True while the app is in the background (`scenePhase == .background`).
+    /// Video never plays or decodes in the background; music and audiobooks do.
+    @ObservationIgnored var isBackgrounded = false
+
+    func enterForeground() {
+        isBackgrounded = false
+        refreshFromOtherDevices()
+    }
+
+    /// Video is never allowed to run in the background (heavy decode/network
+    /// perf hit and crashes when the OS suspends sockets). Music and audiobooks
+    /// stay untouched and continue playing via the `audio` background mode.
+    func enterBackground() {
+        isBackgrounded = true
+        releasePrepared()
+        ThemeMusic.shared.stop()
+        player?.pauseForBackground()
+        if let floating = floatingPlayer, floating !== player {
+            floating.pauseForBackground()
+        }
+    }
 
     func refreshFromOtherDevices() {
         // Skip duplicate launches (`.inactive → .active` right at start) and

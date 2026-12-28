@@ -5,6 +5,19 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.7.4
+
+More reliable remote video playback and no background video drain.
+
+Remote playback
+- Fixed crashes, freezes, and premature stops during remote video playback: the local stream proxy no longer drops paused or buffered streams after 20 seconds, uses half as much in-flight memory per connection, recovers its local port after backgrounding, and cancels upstream connections immediately when you stop or back out.
+- Fixed a crash risk when stopping or switching away from VLCKit by keeping the video surface alive through serialized teardown and releasing it on the main thread, and eliminated continuation leaks on cancel, seek, reopen, and scrubbing.
+- Fixed backing out of a slow-starting remote video from spawning an invisible server HLS transcode in the background, and stopped ASS/PGS subtitles or HLS errors from bouncing a working server fallback right back to broken raw VLC direct play.
+- Stopped spawning extra parallel VLC thumbnail streams while scrubbing remote videos without trickplay.
+
+Background playback
+- Video now pauses immediately when Bumper goes to the background (and cancels still-loading remote streams) instead of decoding video in the background, and automatic inline Picture in Picture on leaving the app is off. Music and audiobooks keep playing in the background as before.
+
 ## 0.7.3
 
 Bolder display typography, live list updates, and an instant A–Z letter selector.

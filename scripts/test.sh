@@ -5,7 +5,8 @@
 # opt-in, e.g. EXTENSIVE=1). Every step is hang-protected by a tree-killing
 # timeout sized to the step, so a stall fails in seconds, not minutes.
 #
-#   scripts/test.sh                 fast   ~10 s  core logic, and screens in-process (AppFeaturesTests), on macOS
+#   scripts/test.sh                 fast   ~10 s  linters, core logic, WAN chaos, and screens in-process (AppFeaturesTests), on macOS
+#   scripts/test.sh chaos                  ~6 s   runtime-lint + PlaybackCoreTests + VLCPlaybackTests (WAN chaos + real VLCKit)
 #   scripts/test.sh perf                   ~20 s  same tests optimized: timing budgets enforced
 #   scripts/test.sh unit                   ~1 min core tests on the tvOS simulator
 #   scripts/test.sh smoke [test]           ~25 s  deep-linked UI checks (optionally one test)
@@ -88,8 +89,8 @@ stop_sim_apps() {
 TIER="${1:-fast}"
 used_sim() {
   case "$TIER" in
-    fast|perf|unit) ;;
-    phone) local dest="${PHONE_DEST:-}"; echo "${dest#id=}" ;;
+    fast|chaos|perf|unit) ;;
+    phone) local dest; dest=$(phone_dest); echo "${dest#id=}" ;;
     *) booted_udid ;;
   esac
 }
@@ -135,7 +136,9 @@ need_project() { [[ -d Bumper.xcodeproj ]] || xcodegen generate; }
 # swift test, debug. Its AppFeaturesTests are screens checked in-process (the
 # real app model on the mock, pages in a hidden window, found and pressed by
 # accessibility): see Tests/AppFeaturesTests/Harness/Screen.swift.
-fast() { scripts/ui-lint.py || return 1; need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-90}" swift test 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
+fast() { scripts/ui-lint.py || return 1; scripts/runtime-lint.py || return 1; need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-90}" swift test 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
+
+chaos() { scripts/runtime-lint.py || return 1; need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-90}" swift test --filter 'VLCPlaybackTests|LifecyclePrimitivesTests|PlanTranscodeTests' 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
 
 perf() { need_vlckit; (cd "$PKG" && ../../scripts/with-timeout.sh "${CAP:-180}" swift test -c release -Xswiftc -enable-testing 2>&1) | sed 's/\x1b\[[0-9;]*m//g' | summarize; }
 
@@ -155,13 +158,14 @@ build_for_testing() {
 }
 
 # The newest available simulator with this name (no machine's ids in here).
+# Resolved lazily so macOS-only tiers (`fast`, `chaos`, `perf`) never touch simctl.
 sim_id() { xcrun simctl list devices available | grep -E "^    $1 \([0-9A-F-]{36}\)" | tail -1 | grep -oE '[0-9A-F-]{36}'; }
-PHONE_DEST="id=${PHONE_SIM:-$(sim_id "${PHONE_SIM_NAME:-iPhone 17 Pro}")}"
+phone_dest() { echo "id=${PHONE_SIM:-$(sim_id "${PHONE_SIM_NAME:-iPhone 17 Pro}")}"; }
 
 build_for_testing_phone() {
   need_vlckit; need_project
   capped 400 xcodebuild build-for-testing -project Bumper.xcodeproj -scheme BumperPhone -configuration "$CONFIG" \
-    -destination "$PHONE_DEST" -derivedDataPath "$DD/phone" -quiet
+    -destination "$(phone_dest)" -derivedDataPath "$DD/phone" -quiet
 }
 
 # The same cut-offs as the TV's: a stuck test fails in a minute, not ten.
@@ -169,7 +173,7 @@ phone_run() {
   mkdir -p "$OUT"
   local rc=0
   # shellcheck disable=SC2046                         # (workers' words are separate arguments)
-  capped 600 xcodebuild test-without-building -project Bumper.xcodeproj -scheme BumperPhone -configuration "$CONFIG" -destination "$PHONE_DEST" \
+  capped 600 xcodebuild test-without-building -project Bumper.xcodeproj -scheme BumperPhone -configuration "$CONFIG" -destination "$(phone_dest)" \
     -derivedDataPath "$DD/phone" -resultBundlePath "$OUT/phone.xcresult" \
     -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 120 \
     -collect-test-diagnostics "${COLLECT_DIAGNOSTICS:-never}" $(workers) \
@@ -227,6 +231,7 @@ for node in json.load(sys.stdin).get("testNodes", []): walk(node)' 2>/dev/null |
 
 case "${1:-fast}" in
   fast) step fast ;;
+  chaos) step chaos ;;
   perf) step perf ;;
   unit) step unit ;;
   # shellcheck disable=SC2046                          # (only's words are separate arguments)

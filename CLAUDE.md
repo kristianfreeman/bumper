@@ -40,3 +40,37 @@ is made for all of them, in the same change:
   from its own content or keep its width as state.
 - Prefer the platform's own behaviour (focus scrolling, toolbars, sidebars)
   over custom machinery; custom scroll/focus code has repeatedly felt janky.
+
+## Playback & remote reliability
+
+Remote playback and engine lifecycle are guarded the same way layout is:
+
+- `scripts/runtime-lint.py` runs alongside `scripts/ui-lint.py` before
+  `scripts/test.sh fast`, `scripts/test.sh chaos`, CI, and `scripts/release.sh`.
+  It enforces:
+  - No raw stored `CheckedContinuation` vars — use `PendingContinuation` /
+    `PendingThrowingContinuation` (`PlaybackCore/LifecyclePrimitives.swift`) so
+    continuations can never leak or double-resume.
+  - No `DispatchSemaphore` or `queue.sync` in playback code (under
+    `NonisolatedNonsendingByDefault`, `nonisolated async` runs on `@MainActor`).
+  - No `DispatchQueue.global(...)` teardown in `VLCPlayback` / `Player` — use
+    the serial `teardownQueue` and keep `surface` alive until released on main.
+  - Always store and remove `NotificationCenter` observer tokens.
+  - Route remote fallback decisions through `RemoteFallbackPolicy` so
+    `CancellationError`, stopped sessions, and HLS-fallback bounce loops (runtime
+    errors and ASS/PGS subtitle selection) can never regress.
+- **No backgrounding of video**: `AppModel.enterBackground()` pauses active
+  video (and cancels `.preparing` loads, releases prepared streams, stops PiP
+  and theme music) on `scenePhase == .background`. Automatic inline PiP stays
+  off. Music and audiobooks are intentionally untouched and keep playing via
+  `UIBackgroundModes: [audio]`.
+- **Reproduce every field crash or remote bug in tests first**: before fixing a
+  playback bug, add a deterministic failing test in
+  `VLCPlaybackTests/RemoteChaosTests.swift` (adversarial WAN proxy + real
+  macOS `VLCEngine`) or `AppFeaturesTests/PlayerViewTests.swift` (sign into
+  `MockJellyfinProtocol.remoteBaseURL` so `!url.isOnLocalNetwork` paths run).
+  Use `scripts/triage-crash.py <path-to-.ips-or-.xccrashpoint>` to extract
+  exception/Jetsam details and Bumper/VLCKit frames from Apple TV / TestFlight
+  crash logs, then run `scripts/test.sh chaos` (~6 s) and `scripts/test.sh fast`.
+- `scripts/release.sh` runs `ui-lint.py`, `runtime-lint.py`, and
+  `scripts/test.sh fast` automatically before archiving to TestFlight.

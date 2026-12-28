@@ -114,6 +114,7 @@ final class PlayerController {
 
     func start() async {
         guard let session = app.session else { return }
+        if !request.quiet { app.player = self }
         ThemeMusic.shared.stop(fadeOut: .milliseconds(300))
         let client = session.client
         // Request the TV mode switch immediately from what we already know.
@@ -158,6 +159,7 @@ final class PlayerController {
                     )
                 }
                 self.plan = plan
+                guard phase != .finished, !Task.isCancelled else { return }
                 Self.log.info("Plan: \(plan.engine.rawValue, privacy: .public) \(plan.method.rawValue, privacy: .public) — \(plan.reasons.joined(separator: "; "), privacy: .public)")
                 TraceFile.write("player", "Plan: \(plan.engine.rawValue) \(plan.method.rawValue) — \(plan.reasons.joined(separator: "; ")) — \(plan.url.path())")
                 if matching { DisplayModeManager.request(for: plan.mediaSource.videoStream) }
@@ -179,7 +181,14 @@ final class PlayerController {
                     try await engine.load(plan, autoplay: !holdForModeSwitch)
                     await modeSwitch
                     alreadyPlaying = !holdForModeSwitch
-                } catch let directError where engine.kind == .vlc && plan.method == .directPlay && !plan.url.isOnLocalNetwork && app.planner.allowsTranscoding {
+                } catch let directError where RemoteFallbackPolicy.shouldFallbackToTranscode(
+                    error: directError,
+                    engineKind: engine.kind,
+                    planMethod: plan.method,
+                    isOnLocalNetwork: plan.url.isOnLocalNetwork,
+                    allowsTranscoding: app.planner.allowsTranscoding,
+                    isStopped: phase == .finished || Task.isCancelled
+                ) {
                     TraceFile.write("player", "remote direct play failed (\(directError.localizedDescription)): trying server HLS")
                     engine.stop()
                     guard let hlsPlan = try? await app.planner.planTranscode(
@@ -191,6 +200,7 @@ final class PlayerController {
                     ) else {
                         throw directError
                     }
+                    guard phase != .finished, !Task.isCancelled else { return }
                     plan = hlsPlan
                     self.plan = hlsPlan
                     let native = app.makeEngine(.native)
@@ -202,9 +212,17 @@ final class PlayerController {
                     alreadyPlaying = true
                 }
             }
+            guard phase != .finished, !Task.isCancelled else {
+                engine.stop()
+                return
+            }
             engineLoadedAt = .now
             attachPictureInPicture(engine)
-            if !alreadyPlaying { engine.play() }
+            if app.isBackgrounded {
+                engine.pause()
+            } else if !alreadyPlaying {
+                engine.play()
+            }
             phase = .playing
             let ready = totalSpan.end()
             Self.log.info("Tap → playing in \(ready.milliseconds, privacy: .public) ms (mode switch overlapped)")
@@ -257,6 +275,7 @@ final class PlayerController {
             if app.options.seekBench { Task { await SeekBench.run(self) } }
         } catch {
             engine?.stop()
+            guard phase != .finished, !(error is CancellationError) else { return }
             phase = .failed(error.localizedDescription)
             Self.log.error("Playback failed: \(error.localizedDescription, privacy: .public)")
             TraceFile.write("player", "Playback failed: \(error.localizedDescription)")
@@ -278,6 +297,28 @@ final class PlayerController {
             let reporter = PlaybackReporter(client: client, plan: plan, outbox: app.outbox)
             self.reporter = reporter
             Task { await reporter.start(position: position) }
+        }
+    }
+
+    /// Video never runs in the background (music and audiobooks do). If the
+    /// stream is still loading, cancel it so it can't start playing while
+    /// backgrounded; otherwise pause and save the resume point.
+    func pauseForBackground() {
+        guard phase != .finished else { return }
+        if engine?.pictureInPicture?.isActive == true {
+            engine?.pictureInPicture?.stop()
+        }
+        if phase == .preparing {
+            TraceFile.write("player", "backgrounded while preparing: cancelling load")
+            Task {
+                await stop()
+                if app.playback?.id == request.id { app.playback = nil }
+            }
+            return
+        }
+        if isPlaying {
+            TraceFile.write("player", "backgrounded: pausing video")
+            pause()
         }
     }
 
@@ -325,8 +366,13 @@ final class PlayerController {
                 }
                 if engine.status == .ended { await self.finishedItem(); return }
                 if engine.kind == .native, case .failed(let message) = engine.status {
-                    await self.switchToVLC(reason: "AVPlayer error: \(message)")
-                    continue
+                    if RemoteFallbackPolicy.shouldSwitchNativeFailureToVLC(fellBackToTranscode: self.fellBackToTranscode) {
+                        await self.switchToVLC(reason: "AVPlayer error: \(message)")
+                        continue
+                    }
+                    engine.stop()
+                    self.phase = .failed(message)
+                    return
                 }
                 // The server's conversion with nothing to show after 12 s on LAN
                 // (20 s remotely) (a NAS that can't convert: it trickles, or sends
@@ -692,9 +738,18 @@ final class PlayerController {
         guard let plan, let engine else { return }
         let stream = index.flatMap { i in plan.mediaSource.subtitleStreams.first { $0.index == i } }
         // AVPlayer takes text subtitles (as WebVTT from the server); ASS and
-        // bitmaps hand this item to VLCKit, from where it is.
+        // bitmaps hand this item to VLCKit, from where it is — unless we
+        // already fell back from failed remote VLC direct play to server HLS
+        // (in which case keep AVPlayer and overlay WebVTT when available).
         if engine.kind == .native, let stream, !Codecs.avPlayerSubtitles.contains((stream.codec ?? "").lowercased()) {
-            await switchToVLC(reason: "Subtitles \(stream.codec ?? "?")")
+            if RemoteFallbackPolicy.shouldSwitchSubtitleToVLC(fellBackToTranscode: fellBackToTranscode) {
+                await switchToVLC(reason: "Subtitles \(stream.codec ?? "?")")
+            } else {
+                if let client = app.session?.client {
+                    subtitleTrack = await webVTT(of: stream, plan: plan, client: client)
+                }
+                return
+            }
         }
         guard let engine = self.engine, let client = app.session?.client else { return }
         if plainSubtitles, let stream, MemoryGuard.covers(stream, engine: engine.kind, rendersSubtitles: engine.rendersSubtitles) {
@@ -895,7 +950,7 @@ final class PlayerController {
     @ObservationIgnored private var restartedVLC = false
 
     private func switchToVLC(reason: String) async {
-        guard let old = engine, var next = plan else { return }
+        guard phase != .finished, let old = engine, var next = plan else { return }
         let position = max(old.currentTime, old.playheadNow)
         // Paused by the person, not "not moving yet": a hand-off at the very
         // start (AVPlayer not yet playing) left VLCKit paused on frame one.
@@ -923,8 +978,13 @@ final class PlayerController {
         attachPictureInPicture(engine)
         do {
             try await engine.load(next, autoplay: !wasPaused)
+            guard phase != .finished, !Task.isCancelled else {
+                engine.stop()
+                return
+            }
         } catch {
             engine.stop()
+            guard phase != .finished, !(error is CancellationError) else { return }
             phase = .failed(error.localizedDescription)
         }
     }
@@ -1042,6 +1102,7 @@ extension PlayerController: TransportTarget {
     var isPlaying: Bool { engine.map { $0.status != .paused } ?? false }
 
     func play() {
+        guard !app.isBackgrounded else { return }
         engine?.play()
         reportState()
     }

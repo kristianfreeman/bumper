@@ -21,13 +21,25 @@ import Synchronization
 final class SeekHeadProxy: @unchecked Sendable {
     static let shared = SeekHeadProxy()
 
-    /// Everything below runs on this queue: the listener, its connections
-    /// and URLSession's callbacks.
+    /// Everything below runs on this serial queue: the listener, its
+    /// connections, active relays and URLSession's delegate callbacks.
     private let queue = DispatchQueue(label: "mkv.seekhead.proxy", qos: .userInitiated)
     private var listener: NWListener?
+    private var isStartingListener = false
+    private var startWaiters: [(Result<UInt16, any Error>) -> Void] = []
+    private var startTimeout: DispatchWorkItem?
     private var port: UInt16 = 0
+    /// Preferred port to rebind if iOS/tvOS suspends or cancels the listener
+    /// while a `VLCEngine` still holds a `127.0.0.1:<port>` URL.
+    private var desiredPort: UInt16 = 0
+
+    let headerTimeout: TimeInterval
+    let requestTimeout: TimeInterval
+    let highWater: Int
+    let lowWater: Int
 
     struct RegisteredFile {
+        var path: String
         var upstream: URL
         var isMatroska: Bool
         var key: String
@@ -36,13 +48,30 @@ final class SeekHeadProxy: @unchecked Sendable {
 
     private var files: [String: RegisteredFile] = [:]
     private var fileOrder: [String] = []
+    private var activeRelays: [String: [ObjectIdentifier: Relay]] = [:]
     private static let maxRegisteredFiles = 64
+
+    init(
+        headerTimeout: TimeInterval = 20,
+        requestTimeout: TimeInterval = 300,
+        highWater: Int = 4 << 20,
+        lowWater: Int = 1 << 20
+    ) {
+        self.headerTimeout = headerTimeout
+        self.requestTimeout = requestTimeout
+        self.highWater = highWater
+        self.lowWater = lowWater
+    }
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 20
+        // Keep the per-request idle timeout generous so pausing playback or
+        // suspending `dataTask` at backpressure `highWater` never kills a live
+        // stream after 20 s; initial header stalls are bounded separately by
+        // `Relay`'s `headerTimeout` watchdog.
+        config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = 60 * 60 * 12
         config.httpMaximumConnectionsPerHost = 6
         config.waitsForConnectivity = false
@@ -53,50 +82,183 @@ final class SeekHeadProxy: @unchecked Sendable {
     }()
 
     /// Registers `upstream` on the local proxy and returns its `127.0.0.1` URL.
-    func register(_ upstream: URL, isMatroska: Bool, remote: Bool) throws -> URL {
-        try queue.sync {
-            try startIfNeeded()
-            let ext = upstream.pathExtension.isEmpty ? (isMatroska ? "mkv" : "bin") : upstream.pathExtension
-            let path = "/\(UUID().uuidString).\(ext)"
-            files[path] = RegisteredFile(upstream: upstream, isMatroska: isMatroska, key: upstream.path(), remote: remote)
-            fileOrder.append(path)
-            while fileOrder.count > Self.maxRegisteredFiles {
-                let oldest = fileOrder.removeFirst()
-                files.removeValue(forKey: oldest)
+    /// Never blocks the caller's thread or actor.
+    func register(_ upstream: URL, isMatroska: Bool, remote: Bool) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                ensureListenerOnQueue { [self] result in
+                    switch result {
+                    case .success(let p):
+                        let ext = upstream.pathExtension.isEmpty ? (isMatroska ? "mkv" : "bin") : upstream.pathExtension
+                        let path = "/\(UUID().uuidString).\(ext)"
+                        files[path] = RegisteredFile(path: path, upstream: upstream, isMatroska: isMatroska, key: upstream.path(), remote: remote)
+                        fileOrder.append(path)
+                        while fileOrder.count > Self.maxRegisteredFiles {
+                            let oldest = fileOrder.removeFirst()
+                            files.removeValue(forKey: oldest)
+                            cancelRelaysOnQueue(forPath: oldest)
+                        }
+                        continuation.resume(returning: URL(string: "http://127.0.0.1:\(p)\(path)")!)
+                    case .failure(let error):
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
-            return URL(string: "http://127.0.0.1:\(port)\(path)")!
         }
     }
 
-    private func startIfNeeded() throws {
-        if let listener, listener.state == .ready { return }
+    /// Ensures the loopback listener is running (re-binding the previous port
+    /// when possible if the OS tore it down while backgrounded).
+    func ensureListening() async {
+        _ = try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt16, any Error>) in
+            queue.async { [self] in
+                ensureListenerOnQueue { continuation.resume(with: $0) }
+            }
+        }
+    }
+
+    /// Immediately cancels every open loopback connection and upstream
+    /// `URLSessionDataTask` serving `proxiedURL`. Calling this before stopping
+    /// `VLCMediaPlayer` unblocks libvlc's input thread in milliseconds instead
+    /// of waiting on a stalled remote socket. When `unregister` is true (the
+    /// default), the path is also removed so `:http-reconnect` retries during
+    /// teardown fail immediately with 404 instead of opening a fresh upstream
+    /// connection.
+    func cancelStreams(for proxiedURL: URL?, unregister: Bool = true) {
+        guard let proxiedURL, proxiedURL.host() == "127.0.0.1" else { return }
+        let path = proxiedURL.path()
+        queue.async { [self] in
+            if unregister {
+                files.removeValue(forKey: path)
+                fileOrder.removeAll { $0 == path }
+            }
+            cancelRelaysOnQueue(forPath: path)
+        }
+    }
+
+    /// Test hook: tears down the active listener as iOS/tvOS background
+    /// suspension does, leaving registered files and `desiredPort` intact.
+    func simulateListenerFailureForTesting() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                listener?.cancel()
+                listener = nil
+                isStartingListener = false
+                startTimeout?.cancel()
+                startTimeout = nil
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Current listener port (0 if not started).
+    func currentPort() async -> UInt16 {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(returning: port)
+            }
+        }
+    }
+
+    private func cancelRelaysOnQueue(forPath path: String) {
+        guard let relays = activeRelays.removeValue(forKey: path) else { return }
+        for relay in relays.values {
+            relay.cancel()
+        }
+    }
+
+    private func trackRelay(_ relay: Relay, forPath path: String) {
+        activeRelays[path, default: [:]][ObjectIdentifier(relay)] = relay
+    }
+
+    private func untrackRelay(_ relay: Relay, forPath path: String) {
+        activeRelays[path]?.removeValue(forKey: ObjectIdentifier(relay))
+        if activeRelays[path]?.isEmpty == true {
+            activeRelays.removeValue(forKey: path)
+        }
+    }
+
+    private func ensureListenerOnQueue(completion: @escaping (Result<UInt16, any Error>) -> Void) {
+        if let listener, listener.state == .ready, port != 0 {
+            completion(.success(port))
+            return
+        }
+        startWaiters.append(completion)
+        guard !isStartingListener else { return }
+        isStartingListener = true
+        let preferred = desiredPort != 0 ? NWEndpoint.Port(rawValue: desiredPort) : nil
+        startListenerOnQueue(preferredPort: preferred, allowFallbackToEphemeral: preferred != nil)
+    }
+
+    private func finishStartWaitersOnQueue(_ result: Result<UInt16, any Error>) {
+        isStartingListener = false
+        startTimeout?.cancel()
+        startTimeout = nil
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        for waiter in waiters { waiter(result) }
+    }
+
+    private func startListenerOnQueue(preferredPort: NWEndpoint.Port?, allowFallbackToEphemeral: Bool) {
         listener?.cancel()
         listener = nil
         let params = NWParameters.tcp
         params.requiredInterfaceType = .loopback
         params.allowLocalEndpointReuse = true
-        let l = try NWListener(using: params)
-        let ready = DispatchSemaphore(value: 0)
-        let signaled = Mutex(false)
+
+        let l: NWListener
+        do {
+            l = if let preferredPort { try NWListener(using: params, on: preferredPort) } else { try NWListener(using: params) }
+        } catch {
+            if allowFallbackToEphemeral {
+                startListenerOnQueue(preferredPort: nil, allowFallbackToEphemeral: false)
+                return
+            }
+            finishStartWaitersOnQueue(.failure(error))
+            return
+        }
+
+        listener = l
+        startTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self, weak l] in
+            guard let self, let l, self.listener === l, self.isStartingListener else { return }
+            l.cancel()
+            self.listener = nil
+            self.finishStartWaitersOnQueue(.failure(URLError(.cannotConnectToHost)))
+        }
+        startTimeout = timeout
+        queue.asyncAfter(deadline: .now() + 3, execute: timeout)
+
         l.stateUpdateHandler = { [weak self, weak l] state in
+            guard let self, let l, self.listener === l else { return }
             switch state {
             case .ready:
-                let first = signaled.withLock { done -> Bool in
-                    guard !done else { return false }
-                    done = true
-                    return true
-                }
-                if first { ready.signal() }
-            case .failed, .cancelled:
-                let first = signaled.withLock { done -> Bool in
-                    guard !done else { return false }
-                    done = true
-                    return true
-                }
-                if first { ready.signal() }
-                self?.queue.async { [weak self, weak l] in
-                    guard let self, let l, self.listener === l else { return }
+                if let p = l.port?.rawValue, p != 0 {
+                    self.port = p
+                    self.desiredPort = p
+                    TraceFile.write("vlc", "stream proxy on 127.0.0.1:\(p)")
+                    self.finishStartWaitersOnQueue(.success(p))
+                } else {
+                    l.cancel()
                     self.listener = nil
+                    self.finishStartWaitersOnQueue(.failure(URLError(.cannotConnectToHost)))
+                }
+            case .failed(let error):
+                l.cancel()
+                self.listener = nil
+                if self.isStartingListener {
+                    if allowFallbackToEphemeral {
+                        self.startListenerOnQueue(preferredPort: nil, allowFallbackToEphemeral: false)
+                    } else {
+                        self.finishStartWaitersOnQueue(.failure(error))
+                    }
+                } else {
+                    TraceFile.write("vlc", "stream proxy listener failed: \(error.localizedDescription)")
+                }
+            case .cancelled:
+                self.listener = nil
+                if self.isStartingListener {
+                    self.finishStartWaitersOnQueue(.failure(URLError(.cancelled)))
                 }
             default:
                 break
@@ -104,21 +266,10 @@ final class SeekHeadProxy: @unchecked Sendable {
         }
         l.newConnectionHandler = { [weak self] connection in
             guard let self else { connection.cancel(); return }
-            self.queue.async { [weak self] in
-                guard let self else { connection.cancel(); return }
-                connection.start(queue: self.queue)
-                self.readRequest(on: connection, buffer: Data())
-            }
+            connection.start(queue: self.queue)
+            self.readRequest(on: connection, buffer: Data())
         }
-        // Its own queue to come up on: this one is waiting for it.
-        l.start(queue: DispatchQueue(label: "mkv.seekhead.listener"))
-        guard ready.wait(timeout: .now() + 3) == .success, l.state == .ready, let p = l.port?.rawValue else {
-            l.cancel()
-            throw URLError(.cannotConnectToHost)
-        }
-        listener = l
-        port = p
-        TraceFile.write("vlc", "stream proxy on 127.0.0.1:\(p)")
+        l.start(queue: queue)
     }
 
     // MARK: Which files
@@ -152,7 +303,7 @@ final class SeekHeadProxy: @unchecked Sendable {
     func served(_ upstream: URL, isMatroska: Bool, forceProxy: Bool = false) async -> URL {
         let remote = !upstream.isOnLocalNetwork
         if remote || forceProxy {
-            guard let url = try? register(upstream, isMatroska: isMatroska, remote: true) else { return upstream }
+            guard let url = try? await register(upstream, isMatroska: isMatroska, remote: true) else { return upstream }
             TraceFile.write("vlc", "remote stream proxied through 127.0.0.1 (URLSession)")
             return url
         }
@@ -165,7 +316,7 @@ final class SeekHeadProxy: @unchecked Sendable {
             fix = MatroskaSeekHead.fix(head: head)
             storeFix(fix, for: key)
         }
-        guard fix != nil, let url = try? register(upstream, isMatroska: true, remote: false) else { return upstream }
+        guard fix != nil, let url = try? await register(upstream, isMatroska: true, remote: false) else { return upstream }
         TraceFile.write("vlc", "MKV lists its index before its tracks (VLCKit couldn't seek): served with them in order, through 127.0.0.1")
         return url
     }
@@ -223,14 +374,9 @@ final class SeekHeadProxy: @unchecked Sendable {
     }
 
     /// One range of the file, from the server to VLCKit, fixed on the way if
-    /// needed. Reads up to `highWater` ahead of what VLCKit has taken so WAN
-    /// pipes stay saturated while memory stays bounded.
+    /// needed. Reads up to `proxy.highWater` ahead of what VLCKit has taken so
+    /// WAN pipes stay saturated while memory stays bounded.
     private final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        /// Backpressure window: 8 MiB read-ahead for smooth WAN delivery,
-        /// resuming at 2 MiB; immediately released on seek/close.
-        private static let highWater = 8 << 20
-        private static let lowWater = 2 << 20
-
         let proxy: SeekHeadProxy
         let connection: NWConnection
         let file: RegisteredFile
@@ -239,6 +385,7 @@ final class SeekHeadProxy: @unchecked Sendable {
         let session: URLSession
         let startedAt = ContinuousClock.now
         var task: URLSessionDataTask?
+        var headerTimer: DispatchWorkItem?
         var offset = 0                     // the file position of the next byte to VLCKit
         var inFlight = 0
         var held = false
@@ -266,6 +413,15 @@ final class SeekHeadProxy: @unchecked Sendable {
             let task = session.dataTask(with: request)
             task.delegate = self
             self.task = task
+            proxy.trackRelay(self, forPath: file.path)
+            // Fail fast if upstream never answers with HTTP headers, without
+            // imposing a short idle timeout on paused/backpressured streams.
+            let timer = DispatchWorkItem { [weak self] in
+                guard let self, !self.cancelled, !self.answered else { return }
+                self.failBeforeHeaders("upstream response headers timed out after \(Int(self.proxy.headerTimeout)) s")
+            }
+            headerTimer = timer
+            proxy.queue.asyncAfter(deadline: .now() + proxy.headerTimeout, execute: timer)
             // VLCKit hung up (a seek opens a new one): stop reading for it.
             connection.stateUpdateHandler = { [weak self] state in
                 switch state {
@@ -276,6 +432,29 @@ final class SeekHeadProxy: @unchecked Sendable {
             }
             watchClientClose()
             task.resume()
+        }
+
+        private func failBeforeHeaders(_ reason: String) {
+            guard !cancelled, !answered else { return }
+            cancelled = true
+            headerTimer?.cancel()
+            headerTimer = nil
+            proxy.untrackRelay(self, forPath: file.path)
+            connection.stateUpdateHandler = nil
+            TraceFile.write("vlc", "stream proxy upstream failed (\(range ?? "full")): \(reason)")
+            let currentTask = task
+            task = nil
+            if held {
+                held = false
+                currentTask?.resume()
+            }
+            currentTask?.cancel()
+            connection.send(
+                content: Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                contentContext: .finalMessage,
+                isComplete: true,
+                completion: .contentProcessed { [connection] _ in connection.cancel() }
+            )
         }
 
         /// Passive read on the loopback socket so a FIN/RST from VLCKit
@@ -292,10 +471,20 @@ final class SeekHeadProxy: @unchecked Sendable {
             }
         }
 
-        private func cancel() {
+        func cancel() {
             guard !cancelled else { return }
             cancelled = true
-            task?.cancel()
+            headerTimer?.cancel()
+            headerTimer = nil
+            proxy.untrackRelay(self, forPath: file.path)
+            connection.stateUpdateHandler = nil
+            let currentTask = task
+            task = nil
+            if held {
+                held = false
+                currentTask?.resume()
+            }
+            currentTask?.cancel()
             connection.cancel()
         }
 
@@ -303,6 +492,8 @@ final class SeekHeadProxy: @unchecked Sendable {
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             guard !cancelled, let http = response as? HTTPURLResponse else { completionHandler(.cancel); return }
             answered = true
+            headerTimer?.cancel()
+            headerTimer = nil
             var head = "HTTP/1.1 \(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode).capitalized)\r\n"
             for name in ["Content-Length", "Content-Range", "Content-Type", "Accept-Ranges", "Last-Modified", "ETag"] {
                 if let value = http.value(forHTTPHeaderField: name) { head += "\(name): \(value)\r\n" }
@@ -359,7 +550,7 @@ final class SeekHeadProxy: @unchecked Sendable {
             let count = chunk.count
             offset += count
             inFlight += count
-            if inFlight > Self.highWater, !held { held = true; dataTask.suspend() }
+            if inFlight > proxy.highWater, !held { held = true; dataTask.suspend() }
             connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
                 guard let self else { return }
                 if error != nil {
@@ -367,7 +558,7 @@ final class SeekHeadProxy: @unchecked Sendable {
                     return
                 }
                 self.inFlight -= count
-                if self.held, !self.cancelled, self.inFlight < Self.lowWater {
+                if self.held, !self.cancelled, self.inFlight < self.proxy.lowWater {
                     self.held = false
                     self.task?.resume()
                 }
@@ -375,7 +566,12 @@ final class SeekHeadProxy: @unchecked Sendable {
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            headerTimer?.cancel()
+            headerTimer = nil
+            proxy.untrackRelay(self, forPath: file.path)
+            self.task = nil
             guard !cancelled else { return }
+            connection.stateUpdateHandler = nil
             if needsInlineHeadCheck, !headBuffer.isEmpty {
                 needsInlineHeadCheck = false
                 var chunk = headBuffer

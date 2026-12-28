@@ -14,6 +14,10 @@ import UniformTypeIdentifiers
 public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
     public static let host = "mock.jellyfin.local"
     public static let baseURL = URL(string: "http://\(host)")!
+    /// Non-local hostname routed through the same in-process mock so tests can
+    /// exercise remote (`!url.isOnLocalNetwork`) playback paths deterministically.
+    public static let remoteHost = "remote.jellyfin.example"
+    public static let remoteBaseURL = URL(string: "https://\(remoteHost)")!
     public static let userId = "mock-user"
     public static let token = "mock-token"
 
@@ -28,7 +32,7 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
     public static var authenticationResult: AuthenticationResult { MockAuth.result }
 
     public override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == host
+        request.url?.host == host || request.url?.host == remoteHost
     }
 
     public override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -234,7 +238,24 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
                 return page(Array(catalog.movies.shuffledDeterministic(seed: id.hashValue).prefix(12)))
             }
             if parts.count == 3, parts[2] == "PlaybackInfo" {
-                return json(MockMedia.playbackInfo(itemId: id) ?? MockAuth.playbackInfo(itemId: id))
+                var info = MockMedia.playbackInfo(itemId: id) ?? MockAuth.playbackInfo(itemId: id)
+                let body = request.httpBody ?? request.httpBodyStream.map { s in
+                    s.open(); defer { s.close() }
+                    var d = Data()
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while s.hasBytesAvailable {
+                        let n = unsafe s.read(&buf, maxLength: buf.count)
+                        if n <= 0 { break }
+                        unsafe d.append(buf, count: n)
+                    }
+                    return d
+                }
+                if let body, String(decoding: body, as: UTF8.self).contains("\"EnableDirectPlay\":false"), !info.mediaSources.isEmpty {
+                    info.mediaSources[0].supportsDirectPlay = false
+                    info.mediaSources[0].supportsTranscoding = true
+                    info.mediaSources[0].transcodingUrl = "/videos/\(id)/master.m3u8?VideoCodec=hevc&AudioCodec=aac"
+                }
+                return json(info)
             }
             if let item = MockMedia.item(id: id) ?? MockBooks.item(id: id) ?? MockMusic.item(id: id) ?? catalog.item(id: id).map(MockExtras.detailed)
                 ?? MockPeople.person(id: id) ?? MockExtras.item(id: id)
