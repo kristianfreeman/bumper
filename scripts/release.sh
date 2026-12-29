@@ -54,6 +54,10 @@ for p in "${platforms[@]}"; do
   [[ -n "${ARCHIVE_ONLY:-}" ]] && { echo "$p: archived ($OUT/$p.xcarchive)"; continue; }
   if [[ -n "${ASC_KEY_ID:-}" ]]; then
     [[ -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8" ]] || { echo "no API key at ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"; exit 1; }
+    if [[ -z "${ASC_ISSUER_ID:-}" && -f "$HOME/.appstoreconnect/issuer_id" ]]; then
+      ASC_ISSUER_ID="$(tr -d '[:space:]' < "$HOME/.appstoreconnect/issuer_id")"
+      export ASC_ISSUER_ID
+    fi
   fi
   echo "== $p: uploading"
   if [[ -n "${ASC_KEY_ID:-}" ]]; then
@@ -78,5 +82,16 @@ for p in "${platforms[@]}"; do
 done
 echo "logs: $OUT"
 if [[ -n "${ASC_KEY_ID:-}" && -z "${ARCHIVE_ONLY:-}" ]]; then
-  scripts/testflight.py --build "$BUILD" --platforms "${platforms[@]}"
+  if [[ "${ASYNC_TESTFLIGHT:-0}" == "1" ]] && command -v gh >/dev/null 2>&1; then
+    echo "== dispatching GitHub Actions TestFlight workflow for $VERSION ($BUILD)"
+    if gh workflow run testflight.yml \
+      -f "build=$BUILD" \
+      -f "version=$VERSION" \
+      -f "platforms=${platforms[*]}"; then
+      echo "TestFlight distribution queued in GitHub Actions (check: gh run list --workflow=testflight.yml)"
+      exit 0
+    fi
+    echo "GitHub Actions dispatch unavailable; falling back to local scripts/testflight.py"
+  fi
+  scripts/testflight.py --build "$BUILD" --version "$VERSION" --platforms "${platforms[@]}"
 fi

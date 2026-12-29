@@ -11,6 +11,7 @@ import SwiftUI
 final class MusicLibraryModel {
     private(set) var sections: [BrowseSection] = []
     private(set) var lede: String?
+    private(set) var loadFailed = false
 
     nonisolated private struct CachedMusic: Codable, Sendable {
         let sections: [BrowseSection]
@@ -37,6 +38,14 @@ final class MusicLibraryModel {
         async let albumCount = MetadataTraffic.asBackground { try? await client.items(albumCountQ).totalRecordCount }
         async let artistCount = MetadataTraffic.asBackground { try? await client.albumArtists(parentId: id, limit: 0).totalRecordCount }
         let (recentPage, albumsTotal, artistsTotal) = await (recent, albumCount, artistCount)
+
+        // If every server call failed, preserve any cached data and surface a
+        // real error instead of overwriting cache with "Nothing in Music yet."
+        if recentPage == nil && albumsTotal == nil {
+            loadFailed = true
+            return
+        }
+        loadFailed = false
 
         var out: [BrowseSection] = []
         let name = library.name ?? "Music"
@@ -119,6 +128,15 @@ struct MusicLibraryView: View {
             ControlRow {
                 Pill("Shuffle All", systemImage: "shuffle", alwaysShowsTitle: true) { shuffleAll() }
                     .accessibilityIdentifier("music.shuffleAll")
+            }
+            if model.loadFailed && recent.isEmpty {
+                EmptyState("Can’t Load \(library.name ?? "Music")", symbol: "wifi.exclamationmark", message: "Couldn’t reach your server right now.") {
+                    Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) {
+                        guard let client = app.session?.client else { return }
+                        Task { await model.load(library: library, client: client, downloads: app.downloads) }
+                    }
+                    .accessibilityIdentifier("music.retry")
+                }
             }
             if !recent.isEmpty {
                 PageSection("Recently Added") {

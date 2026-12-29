@@ -1,0 +1,7 @@
+name = "bumper-diagnostics"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "6123ae226d8e4330850520a4e115b6a8"

@@ -13,6 +13,7 @@ import SwiftUI
 final class AudiobookLibraryModel {
     private(set) var sections: [BrowseSection] = []
     private(set) var lede: String?
+    private(set) var loadFailed = false
 
     nonisolated private struct CachedBooks: Codable, Sendable {
         let sections: [BrowseSection]
@@ -29,20 +30,27 @@ final class AudiobookLibraryModel {
             lede = cached.lede
         }
 
-        let books: [Audiobook] = await withTaskGroup(of: [Audiobook].self) { group in
+        let results: [[Audiobook]?] = await withTaskGroup(of: [Audiobook]?.self) { group in
             for library in libraries {
                 group.addTask {
                     var q = ItemQuery(parentId: library.id, includeItemTypes: [.audioBook], sortBy: ["SortName"], sortOrder: .ascending, limit: 2000)
                     q.fields = ItemField.card + [.chapters, .overview, .dateCreated]
                     q.enableTotalRecordCount = false
-                    guard let files = try? await client.items(q).items else { return [] }
+                    guard let files = try? await client.items(q).items else { return nil }
                     return Audiobook.group(files, libraryId: library.id)
                 }
             }
-            var all: [Audiobook] = []
-            for await chunk in group { all += chunk }
-            return all
+            var chunks: [[Audiobook]?] = []
+            for await chunk in group { chunks.append(chunk) }
+            return chunks
         }
+        let succeeded = results.compactMap { $0 }
+        if !libraries.isEmpty && succeeded.isEmpty {
+            loadFailed = true
+            return
+        }
+        loadFailed = false
+        let books = succeeded.flatMap { $0 }
         guard !books.isEmpty else { sections = []; return }
         for book in books { app.audiobooks[book.id] = book }
         let recentBooks = books.sorted {
@@ -87,9 +95,19 @@ struct AudiobookLibraryView: View {
             if let listening {
                 ShelfSection(section: listening, firstCardFocus: $firstFocused).equatable()
             }
-            LineList(discover) { section in
-                DiscoverLine(section: section)
-                    .modifier(FirstFocus(binding: listening == nil && section.id == discover.first?.id ? $firstFocused : nil))
+            if model.loadFailed && model.sections.isEmpty {
+                EmptyState("Can’t Load Audiobooks", symbol: "wifi.exclamationmark", message: "Couldn’t reach your server right now.") {
+                    Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) {
+                        guard let client = app.session?.client else { return }
+                        Task { await model.load(libraries: libraries, client: client, app: app) }
+                    }
+                    .accessibilityIdentifier("audiobooks.retry")
+                }
+            } else {
+                LineList(discover) { section in
+                    DiscoverLine(section: section)
+                        .modifier(FirstFocus(binding: listening == nil && section.id == discover.first?.id ? $firstFocused : nil))
+                }
             }
         }
         .task {

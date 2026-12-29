@@ -10,12 +10,78 @@ public struct ServerRecord: Codable, Identifiable, Hashable, Sendable {
     public var name: String
     public var url: URL
     public var version: String?
+    /// Additional known addresses for this server (e.g. a remote HTTPS URL
+    /// alongside a home LAN address) used for automatic LAN-first failover.
+    public var alternateURLs: [URL]
 
-    public init(id: String, name: String, url: URL, version: String?) {
+    public init(id: String, name: String, url: URL, version: String?, alternateURLs: [URL] = []) {
         self.id = id
         self.name = name
-        self.url = url
+        self.url = Self.canonical(url)
         self.version = version
+        self.alternateURLs = Self.deduplicate(alternateURLs, excluding: self.url)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, url, version, alternateURLs }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        let rawURL = try c.decode(URL.self, forKey: .url)
+        url = Self.canonical(rawURL)
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        let alts = try c.decodeIfPresent([URL].self, forKey: .alternateURLs) ?? []
+        alternateURLs = Self.deduplicate(alts, excluding: url)
+    }
+
+    /// All known addresses, active URL first, deduplicated.
+    public var allURLs: [URL] { [url] + alternateURLs }
+    public var localURLs: [URL] { allURLs.filter(\.isOnLocalNetwork) }
+    public var remoteURLs: [URL] { allURLs.filter { !$0.isOnLocalNetwork } }
+
+    /// Returns a copy with `candidates` merged into `alternateURLs` without
+    /// discarding any existing address.
+    public func merging(addresses candidates: [URL], active: URL? = nil) -> ServerRecord {
+        let nextActive = active.map(Self.canonical) ?? url
+        let pool = ([url] + alternateURLs + candidates).map(Self.canonical)
+        return ServerRecord(id: id, name: name, url: nextActive, version: version, alternateURLs: pool)
+    }
+
+    /// Parses user input ("192.168.1.10", "jellyfin.example.com", "https://...")
+    /// into a canonical server URL.
+    public static func normalizeAddress(_ raw: String) -> URL? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if !text.contains("://") {
+            let isIPOrLocal = text.hasPrefix("10.") || text.hasPrefix("192.168.") || text.hasPrefix("172.")
+                || text.hasPrefix("127.") || text.contains(".local") || !text.contains(".")
+                || text.contains(":")
+            text = (isIPOrLocal ? "http://" : "https://") + text
+        }
+        if URLComponents(string: text)?.port == nil, text.hasPrefix("http://"), text.filter({ $0 == ":" }).count == 1 {
+            text += ":8096"
+        }
+        guard let parsed = URL(string: text), let host = parsed.host(), !host.isEmpty else { return nil }
+        return canonical(parsed)
+    }
+
+    /// Strips a trailing slash on bare root URLs so `https://host/` and
+    /// `https://host` deduplicate cleanly.
+    public static func canonical(_ url: URL) -> URL {
+        var s = url.absoluteString
+        while s.hasSuffix("/") && s.count > (url.scheme?.count ?? 0) + 3 { s.removeLast() }
+        return URL(string: s) ?? url
+    }
+
+    private static func deduplicate(_ urls: [URL], excluding active: URL) -> [URL] {
+        var seen: Set<String> = [canonical(active).absoluteString.lowercased()]
+        var out: [URL] = []
+        for raw in urls {
+            let clean = canonical(raw)
+            if seen.insert(clean.absoluteString.lowercased()).inserted { out.append(clean) }
+        }
+        return out
     }
 }
 
@@ -70,7 +136,7 @@ public final class AccountStore {
     @ObservationIgnored private let protocolClasses: [AnyClass]
     @ObservationIgnored private var sessions: [String: URLSession] = [:]
     /// Your sign-ins on your other devices (CloudKit); nil in tests.
-    @ObservationIgnored public var cloud: CloudSignIns?
+    @ObservationIgnored public var cloud: (any CloudSignInStore)?
 
     private enum Keys {
         static let servers = "accounts.servers"
@@ -141,6 +207,17 @@ public final class AccountStore {
         JellyfinClient(baseURL: url, clientInfo: clientInfo(forUser: nil), session: JellyfinClient.makeSession(protocolClasses: protocolClasses))
     }
 
+    /// Short-timeout ephemeral URLSession inheriting any injected test
+    /// `protocolClasses` for fast LAN/remote reachability probes.
+    public func makeProbeSession(timeout: TimeInterval = 3.5) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 1.5
+        config.waitsForConnectivity = false
+        config.protocolClasses = protocolClasses + (config.protocolClasses ?? [])
+        return URLSession(configuration: config)
+    }
+
     /// A client for signing in with Quick Connect / password, using the
     /// per-user device id once we know who the user is.
     public func client(for server: ServerRecord, userId: String? = nil) -> JellyfinClient {
@@ -150,9 +227,57 @@ public final class AccountStore {
     // MARK: Mutations
 
     public func upsert(server: ServerRecord) {
-        servers.removeAll { $0.id == server.id }
-        servers.insert(server, at: 0)
+        let merged: ServerRecord
+        if let existing = servers.first(where: { $0.id == server.id }) {
+            merged = server.merging(addresses: existing.allURLs, active: server.url)
+        } else {
+            merged = server
+        }
+        servers.removeAll { $0.id == merged.id }
+        servers.insert(merged, at: 0)
         persist()
+    }
+
+    /// Adds an alternate (or new active) address to an existing server without
+    /// forgetting its previous address(es).
+    @discardableResult
+    public func mergeAddress(_ url: URL, for serverId: String, makeActive: Bool = false) -> ServerRecord? {
+        guard let i = servers.firstIndex(where: { $0.id == serverId }) else { return nil }
+        let updated = servers[i].merging(addresses: [url], active: makeActive ? url : servers[i].url)
+        guard updated != servers[i] else { return updated }
+        servers[i] = updated
+        persist()
+        syncServerToCloud(updated)
+        return updated
+    }
+
+    /// Removes one saved address from a server (never removing the last one).
+    @discardableResult
+    public func removeAddress(_ url: URL, for serverId: String) -> ServerRecord? {
+        guard let i = servers.firstIndex(where: { $0.id == serverId }) else { return nil }
+        let target = ServerRecord.canonical(url).absoluteString.lowercased()
+        let remaining = servers[i].allURLs.filter { ServerRecord.canonical($0).absoluteString.lowercased() != target }
+        guard let nextActive = remaining.first else { return servers[i] }
+        let updated = ServerRecord(id: servers[i].id, name: servers[i].name, url: nextActive, version: servers[i].version, alternateURLs: Array(remaining.dropFirst()))
+        servers[i] = updated
+        persist()
+        syncServerToCloud(updated)
+        return updated
+    }
+
+    /// Switches the active server URL (e.g. local ↔ remote failover) and
+    /// returns the rebuilt active session when `serverId` is active.
+    @discardableResult
+    public func setActiveURL(_ url: URL, for serverId: String) -> UserSession? {
+        guard mergeAddress(url, for: serverId, makeActive: true) != nil else { return nil }
+        return restoreActiveSession()
+    }
+
+    private func syncServerToCloud(_ server: ServerRecord) {
+        guard let cloud, let id = activeAccountId, let account = accounts.first(where: { $0.id == id }),
+              account.serverId == server.id, let token = keychain.get(tokenKey(id)) else { return }
+        let entry = CloudSignIn(server: server, account: account, token: token)
+        Task { _ = await cloud.upsert(entry) }
     }
 
     /// Records a successful sign-in and makes it the active account.
@@ -197,12 +322,25 @@ public final class AccountStore {
     }
 
     /// Signed in before iCloud sign-in existed: put it there for the others.
+    /// Also merges any alternate addresses another device discovered for the
+    /// same server (e.g. a remote HTTPS URL added on your Mac).
     public func shareActive(_ list: [CloudSignIn]) async {
         guard let cloud, let id = activeAccountId, let account = accounts.first(where: { $0.id == id }),
-              let server = servers.first(where: { $0.id == account.serverId }), let token = keychain.get(tokenKey(id)) else { return }
-        let there = list.contains(where: { $0.server.id == server.id && $0.account.userId == account.userId })
-        if there { markSeenInCloud(id) }
-        else if await cloud.upsert(CloudSignIn(server: server, account: account, token: token)) { markSeenInCloud(id) }
+              var server = servers.first(where: { $0.id == account.serverId }), let token = keychain.get(tokenKey(id)) else { return }
+        if let remote = list.first(where: { $0.server.id == server.id && $0.account.userId == account.userId }) {
+            markSeenInCloud(id)
+            let merged = server.merging(addresses: remote.server.allURLs, active: server.url)
+            if merged != server {
+                server = merged
+                upsert(server: merged)
+            }
+            let cloudMerged = remote.server.merging(addresses: server.allURLs, active: remote.server.url)
+            if cloudMerged != remote.server {
+                _ = await cloud.upsert(CloudSignIn(server: server, account: account, token: token))
+            }
+        } else if await cloud.upsert(CloudSignIn(server: server, account: account, token: token)) {
+            markSeenInCloud(id)
+        }
     }
 
     /// Only once it's really in iCloud: then its going means signed out elsewhere.

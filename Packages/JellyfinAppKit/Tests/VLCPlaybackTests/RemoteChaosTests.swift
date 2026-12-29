@@ -430,11 +430,85 @@ struct RemoteChaosTests {
         )
         try await engine.load(plan, autoplay: true)
         #expect(engine.status == .playing)
+        // Rendered-frame oracle: verify VLC actually decodes video frames (not a silent black screen).
+        let decodeDeadline = ContinuousClock.now + .seconds(3)
+        while engine.stats.decodedFrames == 0 && ContinuousClock.now < decodeDeadline {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(engine.stats.decodedFrames > 0, "expected real video frames decoded during playback")
+
         engine.pause()
         #expect(engine.status == .paused)
         engine.play()
+        // Rapid seek burst must settle cleanly and never leak continuations or deadlock.
+        await engine.seek(to: .seconds(1))
+        await engine.seek(to: .seconds(3))
         await engine.seek(to: .seconds(2))
+        let stopStart = ContinuousClock.now
         engine.stop()
         #expect(engine.status == .idle)
+        #expect(stopStart.duration(to: .now) < .milliseconds(500), "stop() must tear down promptly without blocking main")
+    }
+
+    @Test func blackScreenWatchdogDistinguishesHealthyDecodeRefusalAndBlackSurface() {
+        // 1. Hardware decode refusal (0 frames decoded for 6s with data arriving) → retryInSoftware.
+        var hwRefusal = BlackScreenWatchdog()
+        var action: BlackScreenWatchdog.Action = .none
+        for sec in 1...6 {
+            action = hwRefusal.tick(
+                status: .playing, hasVideo: true, currentTime: .seconds(sec),
+                decodedFrames: 0, displayedFrames: 0, bitrateMbps: 8.5,
+                isSeeking: false, softwareDecode: false, allowsRemoteFallback: true
+            )
+            if sec < 6 { #expect(action == .none) }
+        }
+        #expect(action == .retryInSoftware)
+
+        // 2. Software decode still displaying 0 frames while time advances → fallbackToTranscode once.
+        var blackSurface = BlackScreenWatchdog()
+        for sec in 3...8 {
+            action = blackSurface.tick(
+                status: .playing, hasVideo: true, currentTime: .seconds(sec),
+                decodedFrames: sec * 24, displayedFrames: 0, bitrateMbps: 8.5,
+                isSeeking: false, softwareDecode: true, allowsRemoteFallback: true
+            )
+            if sec < 8 { #expect(action == .none) }
+        }
+        #expect(action == .fallbackToTranscode)
+        // Must not fire fallback twice in a row.
+        for sec in 9...16 {
+            let repeatAction = blackSurface.tick(
+                status: .playing, hasVideo: true, currentTime: .seconds(sec),
+                decodedFrames: sec * 24, displayedFrames: 0, bitrateMbps: 8.5,
+                isSeeking: false, softwareDecode: true, allowsRemoteFallback: true
+            )
+            #expect(repeatAction == .none)
+        }
+
+        // 3. Healthy playback with displayedFrames > 0 never triggers watchdog.
+        var healthy = BlackScreenWatchdog()
+        for sec in 1...12 {
+            let res = healthy.tick(
+                status: .playing, hasVideo: true, currentTime: .seconds(sec),
+                decodedFrames: sec * 24, displayedFrames: sec * 24, bitrateMbps: 12.0,
+                isSeeking: false, softwareDecode: false, allowsRemoteFallback: true
+            )
+            #expect(res == .none)
+        }
+
+        // 4. Seeking resets the stall counter.
+        var seeking = BlackScreenWatchdog()
+        for sec in 3...7 {
+            _ = seeking.tick(
+                status: .playing, hasVideo: true, currentTime: .seconds(sec),
+                decodedFrames: 100, displayedFrames: 0, bitrateMbps: 5.0,
+                isSeeking: false, softwareDecode: true, allowsRemoteFallback: true
+            )
+        }
+        #expect(seeking.tick(
+            status: .playing, hasVideo: true, currentTime: .seconds(8),
+            decodedFrames: 100, displayedFrames: 0, bitrateMbps: 5.0,
+            isSeeking: true, softwareDecode: true, allowsRemoteFallback: true
+        ) == .none)
     }
 }

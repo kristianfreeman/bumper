@@ -349,6 +349,7 @@ final class PlayerController {
     private func runLoop() {
         loop = Task { [weak self] in
             var tick = 0
+            var blackScreenTicks = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, let engine = self.engine else { return }
@@ -358,6 +359,39 @@ final class PlayerController {
                 if tick % 4 == 0, let reporter = self.reporter {
                     let paused = engine.status == .paused
                     Task { await reporter.progress(position: now, paused: paused) }
+                }
+                // Runtime black-screen watchdog (remote VLC direct play): if the
+                // playhead is advancing past 10 s with 0 displayed frames even
+                // after VLC's own software-decode retry, fall back to server HLS.
+                if tick % 4 == 0, engine.kind == .vlc, let plan = self.plan,
+                   plan.method == .directPlay, !plan.url.isOnLocalNetwork,
+                   plan.mediaSource.videoStream != nil, !self.fellBackToTranscode,
+                   self.app.planner.allowsTranscoding, engine.status == .playing,
+                   self.inFlightSeek == nil, now >= .seconds(4),
+                   engine.stats.displayedFrames == 0,
+                   (engine.stats.decodedFrames > 0 || (engine.stats.bitrateMbps ?? 0) >= 0.2) {
+                    blackScreenTicks += 1
+                    if blackScreenTicks >= 10, let client = self.client {
+                        blackScreenTicks = 0
+                        TraceFile.write("player", "black-screen watchdog: \(Int(now.seconds))s playing with 0 displayed frames (\(engine.stats.decodedFrames) decoded) — falling back to server HLS")
+                        if let hlsPlan = try? await self.app.planner.planTranscode(
+                            item: plan.item, client: client, startPosition: now,
+                            mediaSourceId: plan.mediaSource.id, audioIndex: plan.audioStreamIndex,
+                            subtitleIndex: plan.subtitleStreamIndex,
+                            reason: "Black-screen watchdog: 0 displayed frames on remote VLC"
+                        ), self.phase != .finished, !Task.isCancelled {
+                            engine.stop()
+                            let native = self.app.makeEngine(.native)
+                            self.plan = hlsPlan
+                            self.engine = native
+                            self.fellBackToTranscode = true
+                            try? await native.load(hlsPlan, autoplay: true)
+                            self.attachPictureInPicture(native)
+                            continue
+                        }
+                    }
+                } else if engine.stats.displayedFrames > 0 {
+                    blackScreenTicks = 0
                 }
                 if tick % 2 == 0, !self.request.quiet {              // for the companion app
                     self.app.player = self

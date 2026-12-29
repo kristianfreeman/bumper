@@ -217,11 +217,10 @@ struct ServerConnectView: View {
     }
 
     private func connect(_ raw: String) {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, connecting == nil else { return }
-        if !text.contains("://") { text = "http://" + text }
-        if URLComponents(string: text)?.port == nil, !text.hasPrefix("https"), text.filter({ $0 == ":" }).count == 1 { text += ":8096" }
-        guard let url = URL(string: text) else { error = JellyfinError.invalidURL.localizedDescription; return }
+        guard connecting == nil, let url = ServerRecord.normalizeAddress(raw) else {
+            if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { error = JellyfinError.invalidURL.localizedDescription }
+            return
+        }
         connecting = raw
         error = nil
         Task {
@@ -229,11 +228,12 @@ struct ServerConnectView: View {
             do {
                 let info = try await app.accounts.anonymousClient(for: url).publicSystemInfo()
                 guard info.isSupported else { throw JellyfinError.unsupportedServer(version: info.version ?? "?") }
-                let record = ServerRecord(id: info.id ?? url.absoluteString, name: info.serverName ?? url.host() ?? "Jellyfin", url: url, version: info.version)
+                let alternate = ServerReachability.reportedLocalURL(from: info).map { [$0] } ?? []
+                let record = ServerRecord(id: info.id ?? url.absoluteString, name: info.serverName ?? url.host() ?? "Jellyfin", url: url, version: info.version, alternateURLs: alternate)
                 app.accounts.upsert(server: record)
                 onConnected(record)
             } catch {
-                self.error = "Couldn't reach \(url.host() ?? text). \(error.localizedDescription)"
+                self.error = "Couldn't reach \(url.host() ?? raw). \(error.localizedDescription)"
             }
         }
     }

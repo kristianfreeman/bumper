@@ -15,3 +15,6 @@ iPhone/Info.plist
 .project-noshelf.yml
 BumperNoShelf.xcodeproj/
 .claude/worktrees/
+__pycache__/
+*.pyc
+node_modules/

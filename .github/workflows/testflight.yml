@@ -1,0 +1,58 @@
+name: TestFlight Notes & Distribution
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number uploaded to App Store Connect (yyyyMMddHHmm)"
+        required: true
+        type: string
+      version:
+        description: "Marketing version matching CHANGELOG.md (e.g. 0.9.0)"
+        required: true
+        type: string
+      platforms:
+        description: "Space-separated platforms to process (e.g. tvos ios macos)"
+        required: false
+        default: "tvos ios macos"
+        type: string
+      deploy_site:
+        description: "Also deploy website/changelog/index.html to Cloudflare Pages"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  distribute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Wait for processing, set What to Test, distribute & submit
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 scripts/testflight.py \
+            --build "${{ inputs.build }}" \
+            --version "${{ inputs.version }}" \
+            --platforms ${{ inputs.platforms }}
+
+      - name: Deploy changelog website
+        if: inputs.deploy_site == true && secrets.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 scripts/site-changelog.py
+          npx --yes wrangler@4 pages deploy website --project-name=playbumper --branch=main --commit-dirty=true

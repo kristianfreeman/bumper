@@ -5,6 +5,23 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.9.0
+
+Automatic home/remote server failover, black-screen playback recovery, smarter offline error handling, and one-tap field diagnostics.
+
+Connectivity & failover
+- Bumper now remembers both your home network (Local) and internet (Remote) server addresses per Jellyfin server, syncs them across your devices via iCloud, prefers your fast home LAN when reachable, and switches to your remote address automatically when you're away from home or switch networks.
+- Fixed false-positive "Local Network access" errors when away from home by probing actual OS permission denial, and added inline Add Remote Address / Change Address, Sign In Again (for expired sessions), and Downloads recovery actions right on unreachable screens.
+- Added Server Addresses management in Settings on Apple TV, iPhone, iPad, and Mac so you can view, add, switch, auto-detect, or remove saved server addresses without signing out.
+- Fixed Music, Audiobooks, Person, and Collection pages showing misleading empty states (or wiping caches) when offline or facing server errors — they now preserve cached content and offer Try Again.
+
+Playback & reliability
+- Added a runtime black-screen watchdog in VLCKit and PlayerController that detects audio advancing with zero displayed video frames, retries in software decode, and falls back to server HLS when remote direct play fails to render video.
+- Fixed on-device local fuzzy Search being delayed behind remote smart-search warm-up, fixed a startup race where a transient nil session could clear the search index, and fixed Home Phase 2 refreshes re-adding items you just marked watched or removed from Continue Watching.
+
+Diagnostics
+- Added user-initiated Send Diagnostics in Settings → About and on playback failure screens (Apple TV, iPhone, iPad, Mac) to upload anonymized playback/connection logs with zero passwords, tokens, hostnames, or IPs and return a short reference code.
+
 ## 0.8.0
 
 Per-profile accounts on Apple TV and across all devices, plus a return to the default system font.

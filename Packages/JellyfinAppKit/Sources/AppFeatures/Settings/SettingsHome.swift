@@ -24,6 +24,8 @@ struct SettingsView: View {
     @State private var cleared = false
     @State private var confirmSignOut = false
     @State private var confirmRemoveDownloads = false
+    @State private var sendingDiagnostics = false
+    @State private var diagnosticsResult: String?
     @FocusState private var focus: SettingsFocus?
 
     var body: some View {
@@ -68,6 +70,11 @@ struct SettingsView: View {
         .confirmationDialog("Sign out of \(app.session?.server.name ?? "this server")?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { app.signOut() }
             Button("Cancel", role: .cancel) {}
+        }
+        .alert("Diagnostics", isPresented: Binding(get: { diagnosticsResult != nil }, set: { if !$0 { diagnosticsResult = nil } })) {
+            Button("OK") { diagnosticsResult = nil }
+        } message: {
+            Text(diagnosticsResult ?? "")
         }
     }
 
@@ -368,6 +375,19 @@ struct SettingsView: View {
             .action("caches", "Clear Caches", "trash", "Frees space. Artwork reloads from your server.", value: cleared ? "Cleared" : nil) {
                 Task { await ImagePipeline.shared.removeAll(); await ContentCache.shared.removeAll(); cleared = true }
             },
+            .action("diagnostics", "Send Diagnostics", "stethoscope", "Uploads anonymized playback and connection logs (no passwords or server addresses).", value: sendingDiagnostics ? "Sending…" : nil) {
+                guard !sendingDiagnostics else { return }
+                sendingDiagnostics = true
+                Task {
+                    defer { sendingDiagnostics = false }
+                    do {
+                        let code = try await app.sendDiagnostics()
+                        diagnosticsResult = "Sent. Share code \(code) when reporting an issue."
+                    } catch {
+                        diagnosticsResult = error.localizedDescription
+                    }
+                }
+            },
             // The TV has no browser: the address is there to type elsewhere.
             .link("support", "Help & Support", "questionmark.circle", "Questions answered, and how to reach us.",
                   value: "playbumper.com") { openURL(Brand.supportURL) },
@@ -486,6 +506,7 @@ private struct AccountCard: View {
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
     @State private var approving = false
+    @State private var editingAddresses = false
 
     var body: some View {
         if let session = app.session {
@@ -493,12 +514,16 @@ private struct AccountCard: View {
                 UserAvatar(size: 150)
                 VStack(alignment: .leading, spacing: Space.s) {
                     Text(session.account.userName).font(.sectionTitle).foregroundStyle(theme.primaryText)
-                    Text("\(session.server.name) · \(session.server.url.host() ?? session.server.url.absoluteString)\(session.server.version.map { " · Jellyfin \($0)" } ?? "")")
+                    Text("\(session.server.name) · \(session.server.url.isOnLocalNetwork ? "Local" : "Remote") · \(session.server.url.host() ?? session.server.url.absoluteString)\(session.server.version.map { " · Jellyfin \($0)" } ?? "")")
                         .font(.detailText).foregroundStyle(theme.secondaryText)
                     HStack(spacing: Space.l) {
                         ForEach(app.accounts.accounts.filter { $0.id != session.id }) { other in
                             Pill("Switch to \(other.userName)", systemImage: "person.2", size: .small, alwaysShowsTitle: true) { app.switchAccount(other.id) }
                         }
+                        Pill("Server Addresses", systemImage: "globe", size: .small, alwaysShowsTitle: true) {
+                            editingAddresses = true
+                        }
+                        .accessibilityIdentifier("settings.serverAddresses")
                         Pill("Add Account", systemImage: "person.badge.plus", size: .small, alwaysShowsTitle: true) {
                             app.addingAccount = true
                         }
@@ -518,10 +543,105 @@ private struct AccountCard: View {
             .background(theme.surface.opacity(Dim.tertiary), in: .rect(cornerRadius: PanelMetrics.radius))
             .tvFocusSection()
             .approvesDevices(isPresented: $approving)
+            .sheet(isPresented: $editingAddresses) {
+                ServerAddressesSheet()
+                    .environment(app)
+                    .environment(\.theme, theme)
+            }
+        }
+    }
+}
+
+/// Manages local (home LAN) and remote (internet) addresses for the active
+/// server so Bumper can switch between them automatically.
+private struct ServerAddressesSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @State private var adding = false
+    @State private var input = ""
+    @State private var statusMessage: String?
+    @State private var busy = false
+
+    private struct AddressRow: Identifiable {
+        let url: URL
+        let active: Bool
+        var id: String { url.absoluteString }
+    }
+
+    var body: some View {
+        let server = app.session?.server
+        let rows: [AddressRow] = (server?.allURLs ?? []).enumerated().map { idx, url in
+            AddressRow(url: url, active: idx == 0)
+        }
+        return Page("Server Addresses", lede: "\(Brand.displayName) prefers your home network when reachable and switches to your remote address automatically when you’re away.", small: true) {
+            if !rows.isEmpty {
+                LineList(rows, single: true) { row in
+                    Line(
+                        row.url.absoluteString,
+                        subtitle: row.url.isOnLocalNetwork ? "Home network (Local)" : "Internet (Remote)",
+                        leading: .symbol(row.url.isOnLocalNetwork ? "house" : "globe"),
+                        detail: row.active ? "Active" : "Use"
+                    ) {
+                        if !row.active { app.selectServerAddress(row.url) }
+                    }
+                    .accessibilityIdentifier("settings.address.\(row.url.host() ?? row.id)")
+                }
+            }
+            ControlRow {
+                Pill("Add Address", systemImage: "plus", prominent: true, alwaysShowsTitle: true) { input = ""; adding = true }
+                    .accessibilityIdentifier("settings.addresses.add")
+                if rows.count > 1 {
+                    Pill("Auto-Detect Best", systemImage: "arrow.triangle.2.circlepath", alwaysShowsTitle: true) {
+                        guard !busy else { return }
+                        busy = true
+                        Task {
+                            defer { busy = false }
+                            let res = await app.resolveServerAddress()
+                            switch res {
+                            case .switched(let url): statusMessage = "Switched to \(url.host() ?? url.absoluteString)."
+                            case .keptCurrent: statusMessage = "Already using the best reachable address."
+                            case .unreachable: statusMessage = "Couldn’t reach any saved address right now."
+                            }
+                        }
+                    }
+                }
+                if let server, let removable = server.alternateURLs.first {
+                    Pill("Remove \(removable.host() ?? "Alternate")", systemImage: "trash", alwaysShowsTitle: true) {
+                        app.removeServerAddress(removable)
+                    }
+                }
+                Pill("Done", systemImage: "checkmark", alwaysShowsTitle: true) { dismiss() }
+            }
+        }
+        .alert("Add Server Address", isPresented: $adding) {
+            TextField("https://jellyfin.example.com", text: $input)
+                .textContentType(.URL)
+                .onSubmit { submit() }
+            Button("Connect") { submit() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter a remote HTTPS address or local IP for \(server?.name ?? "your server").")
+        }
+        .alert(statusMessage ?? "", isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
+            Button("OK") { statusMessage = nil }
         }
     }
 
-
+    private func submit() {
+        let raw = input
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await app.addServerAddress(raw, makeActive: true)
+                input = ""
+            } catch {
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
 }
 
 
@@ -647,6 +767,11 @@ extension SettingsView {
             Button("Sign Out", role: .destructive) { app.signOut() }
             Button("Cancel", role: .cancel) {}
         }
+        .alert("Diagnostics", isPresented: Binding(get: { diagnosticsResult != nil }, set: { if !$0 { diagnosticsResult = nil } })) {
+            Button("OK") { diagnosticsResult = nil }
+        } message: {
+            Text(diagnosticsResult ?? "")
+        }
     }
 
     @ViewBuilder private func formLibraries(_ settings: AppSettings) -> some View {
@@ -728,6 +853,7 @@ private struct FormAccount: View {
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
     @State private var approving = false
+    @State private var editingAddresses = false
 
     var body: some View {
         if let session = app.session {
@@ -735,7 +861,7 @@ private struct FormAccount: View {
                 UserAvatar(size: 60)
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(session.account.userName).font(.sectionTitle).foregroundStyle(theme.primaryText)
-                    Text(session.server.name).font(.lineSubtitle).foregroundStyle(theme.secondaryText)
+                    Text("\(session.server.name) · \(session.server.url.isOnLocalNetwork ? "Local" : "Remote")").font(.lineSubtitle).foregroundStyle(theme.secondaryText)
                     Text("\(session.server.url.host() ?? session.server.url.absoluteString)\(session.server.version.map { " · Jellyfin \($0)" } ?? "")")
                         .font(.smallText).foregroundStyle(theme.secondaryText)
                 }
@@ -744,6 +870,13 @@ private struct FormAccount: View {
             ForEach(app.accounts.accounts.filter { $0.id != session.id }) { other in
                 Button("Switch to \(other.userName)", systemImage: "person.2") { app.switchAccount(other.id) }
             }
+            Button("Server Addresses", systemImage: "globe") { editingAddresses = true }
+                .accessibilityIdentifier("settings.serverAddresses")
+                .sheet(isPresented: $editingAddresses) {
+                    ServerAddressesSheet()
+                        .environment(app)
+                        .environment(\.theme, theme)
+                }
             Button("Add Account", systemImage: "person.badge.plus") { app.addingAccount = true }
                 .accessibilityIdentifier("settings.addAccount")
             Button("Approve a Device", systemImage: "iphone.and.arrow.forward") { approving = true }

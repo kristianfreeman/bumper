@@ -75,10 +75,43 @@ Remote playback and engine lifecycle are guarded the same way layout is:
 - `scripts/release.sh` runs `ui-lint.py`, `runtime-lint.py`, and
   `scripts/test.sh fast` automatically before archiving to TestFlight.
 
+## Adversarial UX & state invariants
+
+Happy-path tests miss real-world failures. Every screen, network path, or account
+change must satisfy these invariants (enforced by `runtime-lint.py` and
+`AppFeaturesTests/AdversarialStateTests.swift` inside `scripts/test.sh fast`):
+
+- **No dead-end error states**: every error `EmptyState` (`Can't …`, `Session Expired`,
+  `Unable …`) must offer an explicit recovery action (`Add Remote Address`,
+  `Change Address`, `Sign In Again`, `Downloads`, `Close`, etc.) — enforced by
+  `runtime-lint.py` (`dead-end-error`).
+- **Never guess OS permissions from a generic transport error**: probe actual OS
+  denial (`LocalNetworkAccess.checkPermission()`) before blaming Local Network
+  settings, and support multi-address (`Local` + `Remote`) automatic failover via
+  `ServerReachability` everywhere a server is reached (Home, foreground, network
+  change, and `signInFromCloud`).
+- **Test failure & transition paths with fault injection**: use
+  `MockJellyfinProtocol.fault` (`.offline`, `.unauthorized`, `.serverError`, or
+  host-scoped LAN-down / remote-up) to test real screens under failure, session
+  expiry, and multi-account switches in `AdversarialStateTests.swift`.
+- **Full-page focus traversal on tvOS**: any change to a scrollable tvOS page
+  (Settings, Home, Library, Detail, Profile) must verify top-to-bottom focus
+  navigation without focus skips or traps.
+
 ## Releases & TestFlight testing notes
+
+Use the single prefix-approvable CLI (`scripts/bumper`) for all lint, build,
+test, release, TestFlight, website, and diagnostics commands — never assemble
+ad-hoc inline `ENV=... $(...)` command strings:
+
+- `scripts/bumper lint` · `scripts/bumper test [tier]` · `scripts/bumper build all`
+- `scripts/bumper generate` (regenerates `website/changelog/index.html` + `Bumper.xcodeproj`)
+- `scripts/bumper release` (runs pre-release gate, archives + uploads all 3 platforms, and dispatches `.github/workflows/testflight.yml` off-machine so `What to Test`, `Friends & Family`, and Beta App Review finish cleanly without holding a local terminal open; pass `--wait` to poll locally)
+- `scripts/bumper testflight status` / `scripts/bumper testflight sync <build> <ver>`
+- `scripts/bumper site deploy` · `scripts/bumper diag fetch <id>` / `repro <id>`
 
 Every release MUST update and verify all release/testing notes before calling the release done:
 
-1. Bump `MARKETING_VERSION` in `project.yml`, add a clear user-facing entry in `CHANGELOG.md` (this becomes TestFlight's **What to Test** notes), regenerate `website/changelog/index.html` (`scripts/site-changelog.py`) and `Bumper.xcodeproj` (`xcodegen generate`).
-2. Always run `scripts/release.sh` with `ASC_KEY_ID` and `ASC_ISSUER_ID` so `scripts/testflight.py` sets **What to Test**, adds every platform build to `Friends & Family`, and submits for Beta App Review.
-3. **Never cancel `scripts/release.sh` / `scripts/testflight.py` early**: wait until **every** platform (`tvos`, `ios`, `macos`) reports `What to Test set`, `in Friends & Family yes`, and review submission (or backfill any platform that processed late via `scripts/testflight.py --build <build> --version <ver> --platforms <p>`).
+1. Bump `MARKETING_VERSION` in `project.yml`, add a clear user-facing entry in `CHANGELOG.md` (this becomes TestFlight's **What to Test** notes), and run `scripts/bumper generate`.
+2. Ship via `scripts/bumper git-release <version>` and `scripts/bumper release`.
+3. Verify via `scripts/bumper testflight status` (or the GitHub Actions `testflight.yml` run) that **every** platform (`tvos`, `ios`, `macos`) has `What to Test set`, `in Friends & Family yes`, and review submission.

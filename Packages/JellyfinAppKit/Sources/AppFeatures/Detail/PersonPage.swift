@@ -15,14 +15,23 @@ final class PersonModel {
     /// Titles per role ("Actor": 12), as the server counts them.
     private(set) var counts: [String: Int] = [:]
     private(set) var loaded = false
+    private(set) var loadFailed = false
 
     func load(personId: String, client: JellyfinClient) async {
         async let details = try? client.item(id: personId, fields: ItemField.person)
-        async let items = try? client.items(.filmography(personId: personId))
+        async let itemsResult: ItemsPage? = try? client.items(.filmography(personId: personId))
         async let counts = Self.counts(personId: personId, client: client)
-        self.items = PersonWords.filmography(await items?.items ?? [])
+        let fetchedItems = await itemsResult
+        let fetchedDetails = await details
+        if fetchedItems == nil && fetchedDetails == nil {
+            loadFailed = true
+            loaded = true
+            return
+        }
+        loadFailed = false
+        self.items = PersonWords.filmography(fetchedItems?.items ?? [])
         loaded = true
-        self.details = await details
+        self.details = fetchedDetails
         self.counts = await counts
         TraceFile.write("person", "\(personId): \(self.items.count) titles, \(self.counts)")
     }
@@ -67,7 +76,15 @@ struct PersonPage: View {
         Page(nil) {
             header
             ItemGrid(kind: CollectionPage.kind(of: model.items), items: model.items, identifier: "person.item")
-            if model.loaded, model.items.isEmpty {
+            if model.loadFailed, model.items.isEmpty {
+                EmptyState("Can’t Load Filmography", symbol: "wifi.exclamationmark", message: "Couldn’t reach your server right now.") {
+                    Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) {
+                        guard let client = app.session?.client else { return }
+                        Task { await model.load(personId: person.id, client: client) }
+                    }
+                    .accessibilityIdentifier("person.retry")
+                }
+            } else if model.loaded, model.items.isEmpty {
                 EmptyState("Nothing Here Yet", symbol: "person.crop.rectangle.stack", message: "Nothing of theirs is in your library.")
                     .accessibilityIdentifier("person.empty")
             }

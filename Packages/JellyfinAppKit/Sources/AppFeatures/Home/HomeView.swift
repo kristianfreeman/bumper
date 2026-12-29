@@ -66,21 +66,33 @@ nonisolated struct BrowseSection: Identifiable, Codable, Sendable, Equatable {
 @MainActor
 @Observable
 final class HomeModel {
+    enum UnreachableReason: Equatable {
+        /// Session token expired or was revoked (HTTP 401).
+        case unauthorized
+        /// macOS/iOS actively reported Local Network permission denied.
+        case localNetworkDenied
+        /// Local server IP/host unreachable (commonly away from home Wi-Fi or server offline).
+        case localServerUnreachable(host: String)
+        /// Remote server address unreachable.
+        case serverUnreachable(host: String, detail: String)
+    }
+
     private(set) var sections: [BrowseSection] = []
-    private(set) var error: String?
-    /// The server is on this network and couldn't be reached: most likely
-    /// Local Network access is off for the app (the Mac never asked).
-    private(set) var localNetworkBlocked = false
+    private(set) var unreachable: UnreachableReason?
     private(set) var loadedOnce = false
     /// Everything after the first rows: genres, collections, because you
     /// watched… (each loads as it comes into view).
     let shelves = LazyShelves()
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private var reloadPending = false
+    @ObservationIgnored private var latestPlayedNow: [String: Bool] = [:]
+    @ObservationIgnored private var latestClearedResume: Set<String> = []
+    @ObservationIgnored private var latestContinueWatching: ContinueWatchingFilter = .init()
 
     func load(_ session: UserSession, usage: [String: Double] = [:], hidden: Set<String> = [], continueWatching: ContinueWatchingFilter = .init(),
               playedNow: [String: Bool] = [:], clearedResume: Set<String> = [],
-              collections: BaseItem? = nil, knownViews: [BaseItem] = [], catalog: SearchCatalog? = nil) async {
+              collections: BaseItem? = nil, knownViews: [BaseItem] = [], catalog: SearchCatalog? = nil,
+              onFailover: (() async -> Bool)? = nil) async {
         if isLoading {
             reloadPending = true
             return
@@ -91,13 +103,17 @@ final class HomeModel {
             reloadPending = false
             await performLoad(session, usage: usage, hidden: hidden, continueWatching: continueWatching,
                               playedNow: playedNow, clearedResume: clearedResume,
-                              collections: collections, knownViews: knownViews, catalog: catalog)
+                              collections: collections, knownViews: knownViews, catalog: catalog,
+                              onFailover: onFailover)
         } while reloadPending
     }
 
     /// Reconciles Continue Watching and Next Up synchronously (0 ms) after
     /// Mark Watched, Remove from Continue Watching, or Start Over Next Time.
     func applyLocalOverrides(playedNow: [String: Bool], clearedResume: Set<String>, continueWatching: ContinueWatchingFilter) {
+        latestPlayedNow = playedNow
+        latestClearedResume = clearedResume
+        latestContinueWatching = continueWatching
         var updated: [BrowseSection] = []
         for var section in sections {
             switch section.id {
@@ -122,7 +138,11 @@ final class HomeModel {
                              continueWatching: ContinueWatchingFilter,
                              playedNow: [String: Bool], clearedResume: Set<String>,
                              collections: BaseItem?,
-                             knownViews: [BaseItem], catalog: SearchCatalog?) async {
+                             knownViews: [BaseItem], catalog: SearchCatalog?,
+                             onFailover: (() async -> Bool)?) async {
+        latestPlayedNow = playedNow
+        latestClearedResume = clearedResume
+        latestContinueWatching = continueWatching
         let key = "home-\(session.id)"
         shelves.cacheKey = "home-lines-\(session.id)"
         if sections.isEmpty, let cached = await ContentCache.shared.value([BrowseSection].self, for: key), !cached.isEmpty {
@@ -164,8 +184,8 @@ final class HomeModel {
             // just became empty) while keeping already-cached Discover sections in place.
             let merged = actNow + sections.filter { !$0.isActNow }
             if merged != sections { sections = merged }
-            error = nil
-            localNetworkBlocked = false
+            applyLocalOverrides(playedNow: latestPlayedNow, clearedResume: latestClearedResume, continueWatching: latestContinueWatching)
+            unreachable = nil
 
             // Phase 2 (background — never throttles visible posters): Arrivals,
             // Playlists, Top Shelf, and Discover shelves.
@@ -175,14 +195,33 @@ final class HomeModel {
             let fresh = actNow + secondary
             BlurHashCache.shared.prewarm(secondary.flatMap(\.items))
             if fresh != sections { sections = fresh }
+            applyLocalOverrides(playedNow: latestPlayedNow, clearedResume: latestClearedResume, continueWatching: latestContinueWatching)
             LaunchClock.markFirstContent()
             TopShelfWriter.update(fresh, client: client, usage: usage, views: allViews)
             await ContentCache.shared.store(fresh, for: key)
             let libraries = allViews.filter { ($0.collectionType == "movies" || $0.collectionType == "tvshows") && !hidden.contains($0.id) }
             shelves.replace(await Shelves.home(libraries: libraries, collections: collections, client: client, catalog: catalog))
         } catch {
-            if sections.isEmpty { self.error = error.localizedDescription }
-            if case .transport = error as? JellyfinError, !Platform.isTV, LocalNetworkAccess.isLocal(session.server.url) { localNetworkBlocked = true }
+            if case .unauthorized = error as? JellyfinError {
+                sections = []
+                unreachable = .unauthorized
+                return
+            }
+            if case .transport = error as? JellyfinError,
+               let onFailover, await onFailover() {
+                // Switched to another reachable address (e.g. local → remote); the
+                // new session will reload Home cleanly without showing an error wall.
+                return
+            }
+            if sections.isEmpty {
+                let host = session.server.url.host() ?? session.server.url.absoluteString
+                if case .transport = error as? JellyfinError, LocalNetworkAccess.isLocal(session.server.url) {
+                    let permission = await LocalNetworkAccess.checkPermission()
+                    unreachable = permission == .denied ? .localNetworkDenied : .localServerUnreachable(host: host)
+                } else {
+                    unreachable = .serverUnreachable(host: host, detail: error.localizedDescription)
+                }
+            }
         }
         loadedOnce = true
     }
@@ -347,10 +386,15 @@ private struct OnFocused: ViewModifier {
 /// that set as a grid. Built from the primitives only (see `Page`).
 struct HomeView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.navigate) private var navigate
     @Environment(\.openURL) private var openURL
     @State private var model = HomeModel()
     @State private var tracker = FocusTracker()
     @FocusState private var firstFocused: Bool
+    @State private var addingAddress = false
+    @State private var addressInput = ""
+    @State private var addressError: String?
+    @State private var savingAddress = false
 
     var body: some View {
         let page = EditorialHome(sections: model.sections, userName: app.session?.account.userName)
@@ -395,13 +439,46 @@ struct HomeView: View {
         // Something marked watched or changed on the server: sync fresh rows.
         .onChange(of: app.contentChanges) { _, _ in Task { await reload() } }
         .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "home")
+        .alert("Add Server Address", isPresented: $addingAddress) {
+            TextField("https://jellyfin.example.com", text: $addressInput)
+                .textContentType(.URL)
+                .onSubmit { submitAddress() }
+            Button("Connect") { submitAddress() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter a remote or updated address for \(app.session?.server.name ?? "your server"). \(Brand.displayName) keeps both your home and remote addresses and switches automatically.")
+        }
+        .alert("Couldn’t Connect", isPresented: Binding(get: { addressError != nil }, set: { if !$0 { addressError = nil } })) {
+            Button("OK") { addressError = nil }
+        } message: {
+            Text(addressError ?? "")
+        }
+    }
+
+    private func submitAddress() {
+        let raw = addressInput
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !savingAddress else { return }
+        savingAddress = true
+        Task {
+            defer { savingAddress = false }
+            do {
+                _ = try await app.addServerAddress(raw, makeActive: true)
+                addressInput = ""
+                await reload()
+            } catch {
+                addressError = error.localizedDescription
+            }
+        }
     }
 
     private func reload() async {
         guard let session = app.session else { return }
         await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries,
                          continueWatching: app.continueWatchingFilter, playedNow: app.playedNow, clearedResume: app.clearedResume,
-                         collections: app.collectionLibraries.first, knownViews: app.libraries, catalog: app.searchIndex.snapshot)
+                         collections: app.collectionLibraries.first, knownViews: app.libraries, catalog: app.searchIndex.snapshot) {
+            if case .switched = await app.resolveServerAddress() { return true }
+            return false
+        }
     }
 
     private func near(_ id: String) {
@@ -413,18 +490,60 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var status: some View {
-        if model.localNetworkBlocked {
+        let serverName = app.session?.server.name ?? "your server"
+        let hasDownloads = !app.downloadedSearchItems().isEmpty
+        switch model.unreachable {
+        case .unauthorized:
+            EmptyState("Session Expired", symbol: "person.crop.circle.badge.exclamationmark",
+                       message: "Your sign-in on \(serverName) is no longer valid. Sign in again to keep watching.") {
+                Pill("Sign In Again", systemImage: "person.badge.key", prominent: true, alwaysShowsTitle: true) { app.signOut() }
+                    .accessibilityIdentifier("home.signInAgain")
+                if hasDownloads {
+                    Pill("Downloads", systemImage: "arrow.down.circle", alwaysShowsTitle: true) { navigate(.downloads) }
+                        .accessibilityIdentifier("home.downloads")
+                }
+            }
+        case .localNetworkDenied:
             EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark",
-                       message: "\(Brand.displayName) needs Local Network access to reach \(app.session?.server.name ?? "your server"). Turn it on in \(Platform.isMac ? "System Settings → Privacy & Security → Local Network" : "Settings → Privacy & Security → Local Network"), then try again.") {
+                       message: "\(Brand.displayName) needs Local Network access to reach \(serverName) on your home network — or add a remote address to connect over the internet.") {
                 if let url = LocalNetworkAccess.settingsURL { Pill("Open Settings", systemImage: "gear", prominent: true, alwaysShowsTitle: true) { openURL(url) } }
+                Pill("Add Remote Address", systemImage: "globe", alwaysShowsTitle: true) { addressInput = ""; addingAddress = true }
+                    .accessibilityIdentifier("home.addAddress")
                 Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await reload() } }
+                if hasDownloads {
+                    Pill("Downloads", systemImage: "arrow.down.circle", alwaysShowsTitle: true) { navigate(.downloads) }
+                        .accessibilityIdentifier("home.downloads")
+                }
             }
-        } else if let error = model.error {
-            EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark", message: error) {
+        case .localServerUnreachable(let host):
+            EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark",
+                       message: "Couldn’t reach \(serverName) at \(host). If you’re away from home, add its remote address — \(Brand.displayName) will switch between home and remote automatically.") {
+                Pill("Add Remote Address", systemImage: "globe", prominent: true, alwaysShowsTitle: true) { addressInput = ""; addingAddress = true }
+                    .accessibilityIdentifier("home.addAddress")
                 Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await reload() } }
+                if hasDownloads {
+                    Pill("Downloads", systemImage: "arrow.down.circle", alwaysShowsTitle: true) { navigate(.downloads) }
+                        .accessibilityIdentifier("home.downloads")
+                }
+                if let url = LocalNetworkAccess.settingsURL {
+                    Pill("Local Network Settings", systemImage: "gear", alwaysShowsTitle: true) { openURL(url) }
+                }
             }
-        } else if model.sections.isEmpty && model.loadedOnce {
-            EmptyState("Your Libraries Are Empty", symbol: "film.stack", message: "Add films, shows or music to your server and they’ll be here.")
+        case .serverUnreachable(let host, let detail):
+            EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark",
+                       message: "Couldn’t reach \(serverName) at \(host). \(detail)") {
+                Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) { Task { await reload() } }
+                Pill("Change Address", systemImage: "globe", alwaysShowsTitle: true) { addressInput = ""; addingAddress = true }
+                    .accessibilityIdentifier("home.addAddress")
+                if hasDownloads {
+                    Pill("Downloads", systemImage: "arrow.down.circle", alwaysShowsTitle: true) { navigate(.downloads) }
+                        .accessibilityIdentifier("home.downloads")
+                }
+            }
+        case nil:
+            if model.sections.isEmpty && model.loadedOnce {
+                EmptyState("Your Libraries Are Empty", symbol: "film.stack", message: "Add films, shows or music to your server and they’ll be here.")
+            }
         }
     }
 }

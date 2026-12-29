@@ -842,37 +842,39 @@ public final class VLCEngine: PlayerEngine {
                     TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(player.rate)")
                     last = now
                 }
-                self.watchDecoder(decoded: Int(s.decodedVideo), bitrate: Double(s.demuxBitrate) * 8)
+                self.watchDecoder(decoded: Int(s.decodedVideo), displayed: Int(s.displayedPictures), bitrate: Double(s.demuxBitrate) * 8)
                 self.stats.droppedFrames = Int(s.lostPictures)
                 Metrics.shared.record(.droppedFrames, value: Double(s.lostPictures))
                 self.stats.decodedFrames = Int(s.decodedVideo)
+                self.stats.displayedFrames = Int(s.displayedPictures)
                 if s.demuxBitrate > 0 { self.stats.bitrateMbps = Double(s.demuxBitrate) * 8 }     // bytes/µs → Mb/s
             }
         }
     }
 
-    @ObservationIgnored private var decoderStall: (decoded: Int, seconds: Int) = (0, 0)
+    @ObservationIgnored private var watchdog = BlackScreenWatchdog()
 
-    /// VideoToolbox can turn a stream down — real DivX, some broadcast H.264:
-    /// "bad data", the session restarted again and again, and nothing shown
-    /// while the file kept arriving. Playing, data coming in, and not one
-    /// frame decoded in 4 s: the item again from where it is, decoded in
-    /// software (once; FFmpeg managed every such file on an Apple TV 4K).
-    private func watchDecoder(decoded: Int, bitrate: Double) {
-        // Only a decoder that has (next to) never produced a frame since this
-        // item opened turned it down. One that has stalls only while the
-        // stream refills — after a skip, or a resume with AirPlay's two
-        // seconds and the buffer to fill — and calling that a refusal
-        // reopened the item mid-way, which then didn't start.
-        guard !softwareDecode, !Self.decodesInSoftware(plan), status == .playing, plan?.mediaSource.videoStream != nil,
-              decoded < 30, !seekWaiter.isPending else { decoderStall = (decoded, 0); return }
-        if decoded != decoderStall.decoded || bitrate < 0.2 { decoderStall = (decoded, 0); return }
-        decoderStall.seconds += 1
-        guard decoderStall.seconds >= 6, plan != nil else { return }
+    /// VideoToolbox can turn a stream down — or decode frames to a detached
+    /// surface (black screen while audio plays). Playing, data coming in, and
+    /// nothing decoded/shown in 6 s: retry once in software decode.
+    private func watchDecoder(decoded: Int, displayed: Int, bitrate: Double) {
+        guard let plan else { watchdog.reset(); return }
+        let action = watchdog.tick(
+            status: status,
+            hasVideo: plan.mediaSource.videoStream != nil,
+            currentTime: currentTime,
+            decodedFrames: decoded,
+            displayedFrames: displayed,
+            bitrateMbps: bitrate,
+            isSeeking: seekWaiter.isPending,
+            softwareDecode: softwareDecode || Self.decodesInSoftware(plan),
+            allowsRemoteFallback: false
+        )
+        guard action == .retryInSoftware else { return }
         softwareDecode = true
         let at = max(currentTime, startTarget ?? .zero)
-        TraceFile.write("vlc", "no frames decoded in 6 s with data arriving: the hardware decoder turned it down — again in software from \(Int(at.seconds)) s")
-        Self.log.notice("VideoToolbox decoded nothing in 6 s: software decode from \(at.seconds, privacy: .public) s")
+        TraceFile.write("vlc", "black-screen/decoder watchdog (\(decoded) decoded, \(displayed) shown in 6 s): retrying in software from \(Int(at.seconds)) s")
+        Self.log.notice("VLC watchdog triggered (\(decoded) decoded, \(displayed) shown): software decode from \(at.seconds, privacy: .public) s")
         reopen(at: at, autoplay: true)
     }
 

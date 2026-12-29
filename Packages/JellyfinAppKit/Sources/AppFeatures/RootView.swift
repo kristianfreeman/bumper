@@ -92,7 +92,7 @@ struct RootView: View {
             theme.backgroundGradient.ignoresSafeArea()
             if let session = app.session {
                 MainTabView(session: session, initialTab: app.options.route == "search" ? "search" : nil)
-                    .id(session.id)
+                    .id("\(session.id)|\(session.server.url.absoluteString)")
                     .fullScreen(isPresented: $app.showsAudiobook) {
                         if let player = app.audiobook {
                             AudiobookNowPlayingView(player: player)

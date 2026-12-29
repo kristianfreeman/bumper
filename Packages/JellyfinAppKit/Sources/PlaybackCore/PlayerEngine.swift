@@ -94,6 +94,7 @@ public struct EngineStats: Sendable, Equatable {
     public var bufferedSeconds: Double = 0
     public var droppedFrames: Int = 0
     public var decodedFrames: Int = 0
+    public var displayedFrames: Int = 0
     public var stalls: Int = 0
     public var notes: [String] = []
 

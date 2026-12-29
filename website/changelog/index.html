@@ -20,6 +20,26 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-9-0">
+<h2 id="v0-9-0">0.9.0</h2>
+<p>Automatic home/remote server failover, black-screen playback recovery, smarter offline error handling, and one-tap field diagnostics.</p>
+<h3>Connectivity &amp; failover</h3>
+<ul>
+<li>Bumper now remembers both your home network (Local) and internet (Remote) server addresses per Jellyfin server, syncs them across your devices via iCloud, prefers your fast home LAN when reachable, and switches to your remote address automatically when you're away from home or switch networks.</li>
+<li>Fixed false-positive "Local Network access" errors when away from home by probing actual OS permission denial, and added inline Add Remote Address / Change Address, Sign In Again (for expired sessions), and Downloads recovery actions right on unreachable screens.</li>
+<li>Added Server Addresses management in Settings on Apple TV, iPhone, iPad, and Mac so you can view, add, switch, auto-detect, or remove saved server addresses without signing out.</li>
+<li>Fixed Music, Audiobooks, Person, and Collection pages showing misleading empty states (or wiping caches) when offline or facing server errors — they now preserve cached content and offer Try Again.</li>
+</ul>
+<h3>Playback &amp; reliability</h3>
+<ul>
+<li>Added a runtime black-screen watchdog in VLCKit and PlayerController that detects audio advancing with zero displayed video frames, retries in software decode, and falls back to server HLS when remote direct play fails to render video.</li>
+<li>Fixed on-device local fuzzy Search being delayed behind remote smart-search warm-up, fixed a startup race where a transient nil session could clear the search index, and fixed Home Phase 2 refreshes re-adding items you just marked watched or removed from Continue Watching.</li>
+</ul>
+<h3>Diagnostics</h3>
+<ul>
+<li>Added user-initiated Send Diagnostics in Settings → About and on playback failure screens (Apple TV, iPhone, iPad, Mac) to upload anonymized playback/connection logs with zero passwords, tokens, hostnames, or IPs and return a short reference code.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-8-0">
 <h2 id="v0-8-0">0.8.0</h2>
 <p>Per-profile accounts on Apple TV and across all devices, plus a return to the default system font.</p>

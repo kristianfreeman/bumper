@@ -5,6 +5,7 @@ import Foundation
 import Instrumentation
 import JellyfinAPI
 import JellyfinMocks
+import Network
 import Observation
 import PlaybackCore
 import VLCPlayback
@@ -424,26 +425,29 @@ final class AppModel {
         capabilities = Perf.measureSync("capabilities.probe", "launch.capabilities") { DeviceCapabilities.probe() }
 
         if !options.mock { accounts.cloud = CloudSignIns() }               // your sign-in on your other devices
-        session = accounts.restoreActiveSession()
+        var initialSession = accounts.restoreActiveSession()
         if options.mockHTTP, let url = Self.startMockServer(port: options.mockPort) {
             // Fresh session every launch: the loopback URL is what AVPlayer sees.
             let server = ServerRecord(id: "mock-server", name: "Mock Jellyfin (HTTP)", url: url, version: "10.11.11")
-            session = accounts.signIn(server: server, result: MockJellyfinProtocol.authenticationResult)
+            initialSession = accounts.signIn(server: server, result: MockJellyfinProtocol.authenticationResult)
         } else if options.mock && options.mockOnboarding {
             accounts.upsert(server: ServerRecord(id: "mock-server", name: "Mock Jellyfin", url: MockJellyfinProtocol.baseURL, version: "10.11.11"))
-            session = nil
-        } else if options.mock && session?.server.url != MockJellyfinProtocol.baseURL {
+            initialSession = nil
+        } else if options.mock && initialSession?.server.url != MockJellyfinProtocol.baseURL {
             // Includes a session left over from a -mockHTTP run, whose loopback
             // server died with that process.
             let server = ServerRecord(id: "mock-server", name: "Mock Jellyfin", url: MockJellyfinProtocol.baseURL, version: "10.11.11")
-            session = accounts.signIn(server: server, result: MockJellyfinProtocol.authenticationResult)
+            initialSession = accounts.signIn(server: server, result: MockJellyfinProtocol.authenticationResult)
         }
-        if !options.mock, session != nil { Task { await self.checkCloudSignIn() } }
-        if Platform.isMac && !options.mock { LocalNetworkAccess.ask() }        // the Mac only asks when the app goes looking
+        self.defaults = defaults
         Self.configureAudioSession()
         InputTrace.install()
-        self.defaults = defaults
-        sessionChanged()                                          // (didSet doesn't run in init)
+        session = initialSession
+        if !options.mock, session != nil {
+            Task { await self.checkCloudSignIn() }
+            startNetworkMonitor()
+        }
+        if Platform.isMac && !options.mock { LocalNetworkAccess.ask() }        // the Mac only asks when the app goes looking
         FocusTracker.onFeatured = { [weak self] item in self?.focusedItem = item }
         // Only the TV answers phones: a phone or Mac advertising itself showed
         // up in the phone's list of TVs.
@@ -556,7 +560,10 @@ final class AppModel {
         return DownloadStore(directory: dir, configuration: config)
     }
 
+    @ObservationIgnored private var sessionTask: Task<Void, Never>?
+
     private func sessionChanged() {
+        sessionTask?.cancel()
         DetailPrefetcher.shared.clear()
         playedNow.removeAll()
         favoriteNow.removeAll()
@@ -585,8 +592,10 @@ final class AppModel {
             serverEvents?.cancel()
             serverEvents = nil
             removedFromContinueWatching = [:]
-            Task {
+            sessionTask = Task {
+                guard !Task.isCancelled else { return }
                 await ContentCache.shared.setScope(nil)
+                guard !Task.isCancelled else { return }
                 await searchIndex.clear()
             }
             return
@@ -597,8 +606,10 @@ final class AppModel {
         downloads?.use(session.client, for: session.account.id)
         let downloaded = downloadedSearchItems()
         let id = session.id
-        Task {
+        sessionTask = Task {
+            guard !Task.isCancelled else { return }
             await ContentCache.shared.setScope(id)
+            guard !Task.isCancelled else { return }
             await searchIndex.attach(accountId: id, downloads: downloaded)
         }
     }
@@ -628,8 +639,23 @@ final class AppModel {
         cloudSignIn = "\(entry.account.userName) on \(entry.server.name)"
         defer { cloudSignIn = nil }
         TraceFile.write("accounts", "signing in from iCloud as \(entry.account.userName) on \(entry.server.name)")
-        let mine = accounts.client(for: entry.server, userId: entry.account.userId)
-        let theirs = accounts.client(for: entry.server, userId: entry.account.userId).authenticated(token: entry.token, userId: entry.account.userId)
+        // Probe all known addresses (local + remote) so a new device away from
+        // home doesn't stall on a synced LAN IP when a remote URL is saved.
+        var server = entry.server
+        if server.allURLs.count > 1 {
+            let probeSession = accounts.makeProbeSession()
+            defer { probeSession.finishTasksAndInvalidate() }
+            let info = accounts.clientInfo(forUser: entry.account.userId)
+            if let hit = await ServerReachability.pickReachable(for: server, probe: { url in
+                let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
+                return try? await client.publicSystemInfo()
+            }) {
+                server = server.merging(addresses: [hit.url], active: hit.url)
+            }
+        }
+        let resolvedEntry = CloudSignIn(server: server, account: entry.account, token: entry.token)
+        let mine = accounts.client(for: server, userId: entry.account.userId)
+        let theirs = accounts.client(for: server, userId: entry.account.userId).authenticated(token: entry.token, userId: entry.account.userId)
         do {
             guard try await mine.quickConnectEnabled() else { throw JellyfinError.unauthorized }
             let state = try await mine.quickConnectInitiate()
@@ -640,7 +666,7 @@ final class AppModel {
             }
             let result = try await mine.authenticate(quickConnectSecret: state.secret)
             TraceFile.write("accounts", "signed in from iCloud with this device's own sign-in")
-            didSignIn(accounts.signIn(server: entry.server, result: result))
+            didSignIn(accounts.signIn(server: server, result: result))
         } catch {
             // Quick Connect off (or refused): the shared sign-in, if it still works.
             guard (try? await theirs.currentUser()) != nil else {
@@ -648,7 +674,7 @@ final class AppModel {
                 return
             }
             TraceFile.write("accounts", "signed in from iCloud with the shared sign-in (\(error))")
-            didSignIn(accounts.adopt(entry))
+            didSignIn(accounts.adopt(resolvedEntry))
         }
     }
 
@@ -676,9 +702,174 @@ final class AppModel {
         self.session = nil
     }
 
+    /// Result of probing all saved addresses for the active server.
+    enum ServerResolution: Sendable, Equatable {
+        case switched(URL)
+        case keptCurrent
+        case unreachable
+    }
+
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var lastPathFingerprint: String?
+    @ObservationIgnored private var resolvingAddress = false
+
+    private func startNetworkMonitor() {
+        guard pathMonitor == nil, !options.mock else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let fingerprint = "\(path.status)-\(path.availableInterfaces.map(\.name).joined(separator: ","))"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.lastPathFingerprint
+                self.lastPathFingerprint = fingerprint
+                guard previous != nil, previous != fingerprint, path.status == .satisfied, !self.isBackgrounded else { return }
+                guard let server = self.session?.server, server.allURLs.count > 1, self.playback == nil else { return }
+                _ = await self.resolveServerAddress()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.kristianfreeman.bumper.pathmonitor"))
+        pathMonitor = monitor
+    }
+
+    /// Probes every known address for the active server (preferring LAN when
+    /// reachable, failing over seamlessly to remote when away from home).
+    @discardableResult
+    func resolveServerAddress() async -> ServerResolution {
+        guard let session, !resolvingAddress else { return .keptCurrent }
+        let server = accounts.servers.first(where: { $0.id == session.server.id }) ?? session.server
+        guard server.allURLs.count > 1 else { return .keptCurrent }
+        resolvingAddress = true
+        defer { resolvingAddress = false }
+
+        let info = accounts.clientInfo(forUser: session.account.userId)
+        let probeSession = accounts.makeProbeSession()
+        defer { probeSession.finishTasksAndInvalidate() }
+
+        let hit = await ServerReachability.pickReachable(for: server) { url in
+            let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
+            return try? await client.publicSystemInfo()
+        }
+        guard let hit else { return .unreachable }
+
+        // Learn Jellyfin's advertised LAN address automatically if we connected remotely.
+        if let localURL = ServerReachability.reportedLocalURL(from: hit.info) {
+            if let updated = accounts.mergeAddress(localURL, for: server.id, makeActive: false),
+               updated != session.server,
+               let rebuilt = accounts.restoreActiveSession(),
+               self.session?.id == session.id {
+                self.session = rebuilt
+            }
+        }
+
+        if hit.url != server.url {
+            TraceFile.write("network", "switched \(server.name) from \(server.url.host() ?? "?") to \(hit.url.host() ?? "?")")
+            if let updated = accounts.setActiveURL(hit.url, for: server.id), self.session?.id == session.id {
+                self.session = updated
+                contentChanges += 1
+                return .switched(hit.url)
+            }
+        }
+        return .keptCurrent
+    }
+
+    enum ServerAddressError: LocalizedError {
+        case differentServer(found: String, expected: String)
+        var errorDescription: String? {
+            switch self {
+            case .differentServer(let found, let expected):
+                "That address belongs to \(found), not \(expected)."
+            }
+        }
+    }
+
+    /// Adds a new (typically remote or updated LAN) address to the active
+    /// server after verifying it responds, preserving any previously saved URLs.
+    @discardableResult
+    func addServerAddress(_ raw: String, makeActive: Bool = true) async throws -> ServerRecord {
+        guard let session else { throw JellyfinError.unauthorized }
+        guard let url = ServerRecord.normalizeAddress(raw) else { throw JellyfinError.invalidURL }
+        let info = try await accounts.anonymousClient(for: url).publicSystemInfo()
+        guard info.isSupported else { throw JellyfinError.unsupportedServer(version: info.version ?? "?") }
+        if let reportedId = info.id, !reportedId.isEmpty, reportedId != session.server.id {
+            throw ServerAddressError.differentServer(found: info.serverName ?? "a different Jellyfin server", expected: session.server.name)
+        }
+        if let localURL = ServerReachability.reportedLocalURL(from: info) {
+            accounts.mergeAddress(localURL, for: session.server.id, makeActive: false)
+        }
+        guard let updated = accounts.mergeAddress(url, for: session.server.id, makeActive: makeActive) else {
+            throw JellyfinError.invalidURL
+        }
+        if makeActive, let rebuilt = accounts.restoreActiveSession() {
+            self.session = rebuilt
+            contentChanges += 1
+        }
+        return updated
+    }
+
+    /// Switches the active server to one of its already-saved addresses.
+    func selectServerAddress(_ url: URL) {
+        guard let session, let rebuilt = accounts.setActiveURL(url, for: session.server.id) else { return }
+        self.session = rebuilt
+        contentChanges += 1
+    }
+
+    /// Removes one saved address from the active server (never the last one).
+    func removeServerAddress(_ url: URL) {
+        guard let session else { return }
+        accounts.removeAddress(url, for: session.server.id)
+        if let rebuilt = accounts.restoreActiveSession(), rebuilt.server.url != session.server.url {
+            self.session = rebuilt
+            contentChanges += 1
+        }
+    }
+
+    /// Builds and uploads an anonymized, user-initiated diagnostic snapshot
+    /// (zero credentials, hostnames, IPs, or usernames) and returns a short
+    /// reference code (e.g. `BMP-4K9X`).
+    func sendDiagnostics(playbackError: String? = nil) async throws -> String {
+        let platformName: String = switch Layout.device {
+        case .tv: "tvOS"
+        case .mac: "macOS"
+        case .pad: "iPadOS"
+        case .phone: "iOS"
+        }
+        let server = session.flatMap { s in accounts.servers.first(where: { $0.id == s.server.id }) ?? s.server }
+        let mode = server.map { $0.url.isOnLocalNetwork ? "local" : "remote" } ?? "signed-out"
+        let playbackSummary: DiagnosticsReport.PlaybackSummary? = player.map { ctrl in
+            let st = ctrl.engine?.stats ?? EngineStats()
+            return DiagnosticsReport.PlaybackSummary(
+                engine: st.engineName.isEmpty ? (ctrl.engine?.kind.rawValue ?? "none") : st.engineName,
+                method: st.method.isEmpty ? (ctrl.plan?.method.rawValue ?? "unknown") : st.method,
+                video: st.video,
+                audio: st.audio,
+                decodedFrames: st.decodedFrames,
+                displayedFrames: st.displayedFrames,
+                droppedFrames: st.droppedFrames,
+                bitrateMbps: st.bitrateMbps,
+                stalls: st.stalls,
+                errorMessage: playbackError
+            )
+        } ?? playbackError.map {
+            DiagnosticsReport.PlaybackSummary(
+                engine: "unknown", method: "unknown", video: "—", audio: "—",
+                decodedFrames: 0, displayedFrames: 0, droppedFrames: 0, bitrateMbps: nil, stalls: 0,
+                errorMessage: $0
+            )
+        }
+        let report = DiagnosticsReport(
+            platform: platformName,
+            themeId: themes.theme.id,
+            connectionMode: mode,
+            savedAddressCount: server?.allURLs.count ?? 0,
+            playback: playbackSummary
+        )
+        return try await DiagnosticsUploader.send(report)
+    }
+
     func didSignIn(_ session: UserSession) {
         addingAccount = false
         self.session = session
+        startNetworkMonitor()
     }
 
     func signOut() {
@@ -951,7 +1142,16 @@ final class AppModel {
         // for anything added or watched elsewhere meanwhile.
         contentChanges += 1
         if !options.mock {
-            if session == nil { Task { await signInFromCloud() } } else { Task { await checkCloudSignIn() } }
+            if session == nil {
+                Task { await signInFromCloud() }
+            } else {
+                Task {
+                    await checkCloudSignIn()
+                    if (self.session?.server.allURLs.count ?? 0) > 1 {
+                        _ = await self.resolveServerAddress()
+                    }
+                }
+            }
         }
         Task { await queueSync?.pull() }
         Task { await syncContinueWatching() }

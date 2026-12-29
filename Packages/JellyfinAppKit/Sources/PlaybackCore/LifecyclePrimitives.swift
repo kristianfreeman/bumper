@@ -116,3 +116,83 @@ public enum RemoteFallbackPolicy {
         !fellBackToTranscode
     }
 }
+
+/// Pure, deterministic 1 Hz watchdog that catches both VideoToolbox hardware
+/// decode refusal (`decodedFrames == 0` with stream bytes arriving) and silent
+/// black-screen playback (`displayedFrames == 0` while the playhead advances).
+public struct BlackScreenWatchdog: Sendable, Equatable {
+    public enum Action: Sendable, Equatable {
+        case none
+        case retryInSoftware
+        case fallbackToTranscode
+    }
+
+    private var lastDecoded = 0
+    private var decodeStallSeconds = 0
+    private var displayStallSeconds = 0
+    private var triggeredFallback = false
+
+    public init() {}
+
+    public mutating func reset() {
+        lastDecoded = 0
+        decodeStallSeconds = 0
+        displayStallSeconds = 0
+        triggeredFallback = false
+    }
+
+    /// Call once per second while a playback session is active.
+    public mutating func tick(
+        status: PlaybackStatus,
+        hasVideo: Bool,
+        currentTime: Duration,
+        decodedFrames: Int,
+        displayedFrames: Int,
+        bitrateMbps: Double,
+        isSeeking: Bool,
+        softwareDecode: Bool,
+        allowsRemoteFallback: Bool
+    ) -> Action {
+        guard status == .playing, hasVideo, !isSeeking else {
+            decodeStallSeconds = 0
+            displayStallSeconds = 0
+            return .none
+        }
+
+        // Case 1: Hardware decoder refused stream (no frames decoded while bytes arrive).
+        if !softwareDecode && decodedFrames < 30 {
+            if decodedFrames == lastDecoded && bitrateMbps >= 0.2 {
+                decodeStallSeconds += 1
+                if decodeStallSeconds >= 6 {
+                    decodeStallSeconds = 0
+                    return .retryInSoftware
+                }
+            } else {
+                decodeStallSeconds = 0
+            }
+        } else {
+            decodeStallSeconds = 0
+        }
+        lastDecoded = decodedFrames
+
+        // Case 2: Black screen — playback clock is advancing (audio playing)
+        // with zero frames ever displayed on the video surface.
+        if displayedFrames == 0 && currentTime >= .seconds(3) && (decodedFrames > 0 || bitrateMbps >= 0.2) {
+            displayStallSeconds += 1
+            if displayStallSeconds >= 6 {
+                displayStallSeconds = 0
+                if !softwareDecode {
+                    return .retryInSoftware
+                }
+                if allowsRemoteFallback && !triggeredFallback {
+                    triggeredFallback = true
+                    return .fallbackToTranscode
+                }
+            }
+        } else {
+            displayStallSeconds = 0
+        }
+
+        return .none
+    }
+}

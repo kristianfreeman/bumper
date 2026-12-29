@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# Unified, prefix-approvable CLI for all Bumper dev, test, build, release,
+# TestFlight, website, and field-diagnostics workflows.
+#
+# Approve `scripts/bumper` once; every subcommand runs cleanly without inline
+# environment variables, command substitutions, or chained shell operators.
+#
+#   scripts/bumper lint
+#   scripts/bumper test [fast|chaos|perf|unit|settings|crawler|ui|...]
+#   scripts/bumper build [tvos|ios|macos|all]
+#   scripts/bumper generate
+#   scripts/bumper release [--async|--wait] [tvos|ios|macos ...]
+#   scripts/bumper testflight status
+#   scripts/bumper testflight sync <build> <version> [platforms...]
+#   scripts/bumper site [deploy|preview]
+#   scripts/bumper diag [setup|test|deploy|fetch <id>|repro <id>]
+#   scripts/bumper secrets sync
+#   scripts/bumper git-release <version> [subject]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+load_asc() {
+  if [[ -z "${ASC_KEY_ID:-}" ]]; then
+    if [[ -f "$HOME/.appstoreconnect/key_id" ]]; then
+      ASC_KEY_ID="$(tr -d '[:space:]' < "$HOME/.appstoreconnect/key_id")"
+    else
+      ASC_KEY_ID="NW2AJ273MQ"
+    fi
+    export ASC_KEY_ID
+  fi
+  if [[ -z "${ASC_ISSUER_ID:-}" ]]; then
+    if [[ ! -f "$HOME/.appstoreconnect/issuer_id" ]]; then
+      echo "Missing ~/.appstoreconnect/issuer_id" >&2
+      exit 1
+    fi
+    ASC_ISSUER_ID="$(tr -d '[:space:]' < "$HOME/.appstoreconnect/issuer_id")"
+    export ASC_ISSUER_ID
+  fi
+}
+
+run_cf() {
+  if [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+    "$@"
+  elif [[ -x "$HOME/.config/opencode/bin/sec" ]]; then
+    "$HOME/.config/opencode/bin/sec" run CLOUDFLARE_API_TOKEN -- "$@"
+  else
+    "$@"
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  lint)
+    python3 scripts/ui-lint.py
+    python3 scripts/runtime-lint.py
+    ;;
+
+  test)
+    exec scripts/test.sh "$@"
+    ;;
+
+  build)
+    target="${1:-all}"
+    build_tvos() {
+      xcodebuild -project Bumper.xcodeproj -scheme Bumper -destination 'generic/platform=tvOS Simulator' build -quiet
+    }
+    build_ios() {
+      xcodebuild -project Bumper.xcodeproj -scheme BumperPhone -destination 'generic/platform=iOS Simulator' build -quiet
+    }
+    build_macos() {
+      xcodebuild -project Bumper.xcodeproj -scheme BumperMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
+    }
+    case "$target" in
+      tvos)  build_tvos ;;
+      ios)   build_ios ;;
+      macos) build_macos ;;
+      all)   build_tvos && build_ios && build_macos ;;
+      *) echo "Usage: scripts/bumper build [tvos|ios|macos|all]" >&2; exit 1 ;;
+    esac
+    echo "build $target: OK"
+    ;;
+
+  generate)
+    python3 scripts/site-changelog.py
+    xcodegen generate
+    ;;
+
+  release)
+    load_asc
+    mode="async"
+    platforms=()
+    for arg in "$@"; do
+      case "$arg" in
+        --async) mode="async" ;;
+        --wait)  mode="wait" ;;
+        *) platforms+=("$arg") ;;
+      esac
+    done
+    if [[ "$mode" == "async" ]]; then
+      export ASYNC_TESTFLIGHT=1
+    else
+      export ASYNC_TESTFLIGHT=0
+    fi
+    if [[ ${#platforms[@]} -eq 0 ]]; then
+      exec scripts/release.sh
+    else
+      exec scripts/release.sh "${platforms[@]}"
+    fi
+    ;;
+
+  testflight)
+    sub="${1:-status}"
+    shift || true
+    load_asc
+    case "$sub" in
+      status)
+        python3 - <<'PY'
+import os, sys
+sys.path.insert(0, "scripts")
+import testflight as tf
+asc = tf.ASC(os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"])
+st, body = asc.call("GET", f"/builds?filter%5Bapp%5D={tf.APP_ID}&sort=-uploadedDate&limit=12&include=preReleaseVersion,betaBuildLocalizations")
+if st != 200:
+    sys.exit(f"ASC error {st}")
+inc = {(x["type"], x["id"]): x for x in body.get("included", [])}
+for b in body.get("data", []):
+    a = b["attributes"]
+    prv_ref = b.get("relationships", {}).get("preReleaseVersion", {}).get("data")
+    prv = inc.get(("preReleaseVersions", prv_ref["id"]), {}).get("attributes", {}) if prv_ref else {}
+    locs = b.get("relationships", {}).get("betaBuildLocalizations", {}).get("data", [])
+    wn = [inc.get(("betaBuildLocalizations", l["id"]), {}).get("attributes", {}).get("whatsNew") for l in locs]
+    preview = (wn[0].splitlines()[0][:55] + "…") if wn and wn[0] else "MISSING"
+    print(f"{prv.get('platform','?'):6s} {prv.get('version','?'):6s} {a.get('version','?'):14s} {a.get('processingState','?'):10s} whatsNew: {preview}")
+PY
+        ;;
+      sync)
+        build="${1:?Usage: scripts/bumper testflight sync <build> <version> [platforms...]}"
+        version="${2:?Usage: scripts/bumper testflight sync <build> <version> [platforms...]}"
+        shift 2
+        if [[ $# -eq 0 ]]; then
+          python3 scripts/testflight.py --build "$build" --version "$version"
+        else
+          python3 scripts/testflight.py --build "$build" --version "$version" --platforms "$@"
+        fi
+        ;;
+      *)
+        echo "Usage: scripts/bumper testflight [status|sync <build> <version> [platforms...]]" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  site)
+    sub="${1:-deploy}"
+    case "$sub" in
+      deploy)  run_cf scripts/site-deploy.sh ;;
+      preview) run_cf scripts/site-deploy.sh preview ;;
+      *) echo "Usage: scripts/bumper site [deploy|preview]" >&2; exit 1 ;;
+    esac
+    ;;
+
+  diag)
+    sub="${1:-help}"
+    shift || true
+    case "$sub" in
+      setup)
+        mkdir -p "$HOME/.bumper"
+        if [[ ! -f "$HOME/.bumper/diag_admin_token" ]]; then
+          openssl rand -hex 24 > "$HOME/.bumper/diag_admin_token"
+          chmod 600 "$HOME/.bumper/diag_admin_token"
+        fi
+        if grep -q 'REPLACE_WITH_KV_ID' services/diagnostics/wrangler.toml; then
+          kv_out=$(cd services/diagnostics && run_cf npx --yes wrangler@4 kv namespace create REPORTS 2>&1) || true
+          kv_id=$(printf '%s\n' "$kv_out" | grep -oE '"id"\s*:\s*"[a-f0-9]+"|id\s*=\s*"[a-f0-9]+"' | grep -oE '[a-f0-9]{32}' | head -1 || true)
+          if [[ -z "$kv_id" ]]; then
+            # Try listing existing namespaces in case REPORTS already exists
+            list_out=$(cd services/diagnostics && run_cf npx --yes wrangler@4 kv namespace list 2>&1) || true
+            kv_id=$(printf '%s\n' "$list_out" | python3 -c 'import json,sys
+try:
+    for item in json.load(sys.stdin):
+        if "REPORTS" in item.get("title",""):
+            print(item["id"]); break
+except Exception: pass' 2>/dev/null || true)
+          fi
+          if [[ -z "$kv_id" ]]; then
+            echo "$kv_out" >&2
+            echo "Could not create or find KV namespace REPORTS" >&2
+            exit 1
+          fi
+          python3 -c 'import pathlib,sys; p=pathlib.Path("services/diagnostics/wrangler.toml"); p.write_text(p.read_text().replace("REPLACE_WITH_KV_ID", sys.argv[1]))' "$kv_id"
+          echo "Configured KV namespace REPORTS: $kv_id"
+        fi
+        (cd services/diagnostics && run_cf npx --yes wrangler@4 deploy)
+        (cd services/diagnostics && run_cf npx --yes wrangler@4 secret put DIAG_ADMIN_TOKEN < "$HOME/.bumper/diag_admin_token")
+        echo "bumper-diagnostics deployed and DIAG_ADMIN_TOKEN configured"
+        ;;
+      test)
+        (cd services/diagnostics && npm test)
+        ;;
+      deploy)
+        (cd services/diagnostics && run_cf npx --yes wrangler@4 deploy)
+        ;;
+      fetch)
+        python3 scripts/repro-from-report.py fetch "$@"
+        ;;
+      repro)
+        python3 scripts/repro-from-report.py repro "$@"
+        ;;
+      *)
+        echo "Usage: scripts/bumper diag [test|deploy|fetch <id>|repro <id>]" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  secrets)
+    sub="${1:-sync}"
+    case "$sub" in
+      sync)
+        load_asc
+        key_file="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+        if [[ ! -f "$key_file" ]]; then
+          echo "Missing $key_file" >&2
+          exit 1
+        fi
+        printf '%s' "$ASC_KEY_ID" | gh secret set ASC_KEY_ID
+        printf '%s' "$ASC_ISSUER_ID" | gh secret set ASC_ISSUER_ID
+        gh secret set ASC_PRIVATE_KEY < "$key_file"
+        echo "GitHub secrets synced: ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY"
+        ;;
+      *)
+        echo "Usage: scripts/bumper secrets sync" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  git-release)
+    version="${1:?Usage: scripts/bumper git-release <version> [subject]}"
+    subject="${2:-Release ${version}}"
+    git add -A
+    if ! git diff --cached --quiet; then
+      git commit -m "$subject"
+    fi
+    git tag -f "v${version}"
+    git push origin main
+    git push -f origin "v${version}"
+    ;;
+
+  help|--help|-h|*)
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+esac

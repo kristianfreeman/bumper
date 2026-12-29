@@ -21,6 +21,25 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
     public static let userId = "mock-user"
     public static let token = "mock-token"
 
+    /// Injectable network/HTTP faults for adversarial screen & recovery tests
+    /// (offline, away-from-home LAN failure, expired 401 token, 5xx errors).
+    /// Keyed by `DeviceId` prefix (from the Jellyfin Authorization header) so
+    /// parallel test suites never interfere with each other.
+    public enum Fault: Sendable, Equatable {
+        case offline
+        case unauthorized
+        case serverError(Int)
+        /// Reverse-proxy HTML error body (e.g. Caddy / Cloudflare 502/524) instead of JSON.
+        case htmlProxyError(Int)
+        /// Valid 200 OK server returning zero libraries and zero items.
+        case emptyCatalog
+        /// Mutates valid JSON responses: strips optional fields (`RunTimeTicks`,
+        /// `ImageTags`), injects long/CJK/RTL names, and disables transcoding in Policy.
+        case mutatedPayload
+    }
+
+    public static let faultsByDeviceId = Mutex<[String: @Sendable (URLRequest) -> Fault?]>([:])
+
     /// Simulated server latency (a fast LAN server is 5–30 ms).
     public static let latency = Mutex<Duration>(.milliseconds(25))
     private static let quickConnectPolls = Atomic<Int>(0)
@@ -37,10 +56,66 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
 
     public override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
+    private static func faultFor(_ request: URLRequest) -> Fault? {
+        let handlers = faultsByDeviceId.withLock { $0 }
+        guard !handlers.isEmpty, let auth = request.value(forHTTPHeaderField: "Authorization") else { return nil }
+        for (deviceId, handler) in handlers where auth.contains("DeviceId=\"\(deviceId)") {
+            return handler(request)
+        }
+        return nil
+    }
+
     public override func startLoading() {
         let delay = Self.latency.withLock { $0 }
+        let injected = Self.faultFor(request)
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay.timeInterval) { [self] in
             guard !cancelled.load(ordering: .relaxed) else { return }
+            if let injected {
+                switch injected {
+                case .offline:
+                    client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                    return
+                case .unauthorized:
+                    let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Data("Unauthorized".utf8))
+                    client?.urlProtocolDidFinishLoading(self)
+                    return
+                case .serverError(let code):
+                    let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Data("Server Error".utf8))
+                    client?.urlProtocolDidFinishLoading(self)
+                    return
+                case .htmlProxyError(let code):
+                    let html = "<!doctype html><html><body><h1>\(code) Bad Gateway</h1><p>cloudflare/nginx</p></body></html>"
+                    let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html"])!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Data(html.utf8))
+                    client?.urlProtocolDidFinishLoading(self)
+                    return
+                case .emptyCatalog:
+                    let path = request.url?.path ?? ""
+                    if !path.contains("/System/") && !path.contains("/Images/") && !path.contains("/DisplayPreferences/") {
+                        let empty = Data(#"{"Items":[],"TotalRecordCount":0}"#.utf8)
+                        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                        client?.urlProtocol(self, didLoad: empty)
+                        client?.urlProtocolDidFinishLoading(self)
+                        return
+                    }
+                case .mutatedPayload:
+                    var (status, body, headers) = Self.route(request)
+                    if (headers["Content-Type"] ?? "").contains("application/json") {
+                        body = Self.mutateJSON(body)
+                    }
+                    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: body)
+                    client?.urlProtocolDidFinishLoading(self)
+                    return
+                }
+            }
             let (status, body, headers) = Self.route(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -51,6 +126,39 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
 
     public override func stopLoading() {
         cancelled.store(true, ordering: .relaxed)
+    }
+
+    /// Deterministically mutates Jellyfin JSON payloads to exercise real-world
+    /// server quirks: missing optional metadata (`RunTimeTicks`, `ImageTags`,
+    /// `Overview`), restricted `UserPolicy`, and long/CJK/RTL strings.
+    static func mutateJSON(_ data: Data) -> Data {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) else { return data }
+        var index = 0
+        func transform(_ value: Any) -> Any {
+            if var dict = value as? [String: Any] {
+                if dict["Id"] is String, dict["Type"] is String {
+                    index += 1
+                    if index % 2 == 1 { dict.removeValue(forKey: "RunTimeTicks") }
+                    if index % 3 == 0 { dict.removeValue(forKey: "ImageTags") }
+                    if index % 4 == 0 { dict.removeValue(forKey: "Overview") }
+                    if index % 5 == 0, let name = dict["Name"] as? String {
+                        dict["Name"] = "\(name) · 千と千尋 · العربية"
+                    }
+                }
+                if var policy = dict["Policy"] as? [String: Any] {
+                    policy["EnableVideoPlaybackTranscoding"] = false
+                    dict["Policy"] = policy
+                }
+                for (k, v) in dict { dict[k] = transform(v) }
+                return dict
+            }
+            if let arr = value as? [Any] {
+                return arr.map(transform)
+            }
+            return value
+        }
+        let mutated = transform(obj)
+        return (try? JSONSerialization.data(withJSONObject: mutated)) ?? data
     }
 
     // MARK: Routing

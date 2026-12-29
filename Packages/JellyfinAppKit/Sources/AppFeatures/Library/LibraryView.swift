@@ -337,6 +337,7 @@ final class CollectionPageModel {
     private(set) var refreshing = false
     /// The first page for this filter has come back.
     private(set) var settled = false
+    private(set) var loadFailed = false
     private var nextIndex = 0
     private var generation = 0
 
@@ -403,9 +404,14 @@ final class CollectionPageModel {
             items = saved.filter { filter.matches($0) }
         }
         guard let page = try? await client.items(q), generation == self.generation else {
-            if generation == self.generation { refreshing = false; settled = true }
+            if generation == self.generation {
+                loadFailed = items.isEmpty
+                refreshing = false
+                settled = true
+            }
             return
         }
+        loadFailed = false
         let kept = page.items.filter { filter.matches($0) }
         BlurHashCache.shared.prewarm(kept)
         items = kept
@@ -537,7 +543,17 @@ struct CollectionPage: View {
                     .animation(Motion.change, value: model.refreshing)
             }
             if model.settled, !model.refreshing, model.items.isEmpty {
-                EmptyState("Nothing Matches", symbol: "line.3.horizontal.decrease.circle", message: "Try removing a filter.")
+                if model.loadFailed {
+                    EmptyState("Can’t Load \(spec.title)", symbol: "wifi.exclamationmark", message: "Couldn’t reach your server right now.") {
+                        Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) {
+                            guard let client = app.session?.client else { return }
+                            Task { await model.reload(filter, client: client); applyOverrides() }
+                        }
+                        .accessibilityIdentifier("collection.retry")
+                    }
+                } else {
+                    EmptyState("Nothing Matches", symbol: "line.3.horizontal.decrease.circle", message: "Try removing a filter.")
+                }
             }
         }
         // A to Z: letters down the side (1-request server jump when paged).

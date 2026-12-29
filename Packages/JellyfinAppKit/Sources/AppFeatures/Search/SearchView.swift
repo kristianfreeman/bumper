@@ -83,12 +83,13 @@ struct SearchView: View {
             runLocalSearch(for: term)
         }
         .task {
-            // Pre-warm the smart-search health check and ensure the local
-            // catalog index is hydrated and up to date in the background.
-            async let warm: Void = app.search.warmUp()
-            async let index: Void = app.refreshSearchIndex()
-            _ = await (warm, index)
+            // Hydrate and refresh the on-device catalog index immediately —
+            // never block local fuzzy search behind the remote smart-search warm-up.
+            await app.refreshSearchIndex()
             if !term.isEmpty { runLocalSearch(for: term) }
+        }
+        .task {
+            await app.search.warmUp()
         }
         .onChange(of: query) { _, _ in
             let current = term

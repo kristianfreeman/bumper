@@ -21,6 +21,8 @@ The rules:
   raw-fallback-catch   no ad-hoc remote fallback `catch` checking `engine.kind == .vlc`
                        directly: route through RemoteFallbackPolicy so
                        CancellationError and stopped sessions are guarded
+  dead-end-error       every error EmptyState ("Can't …", "Session Expired", "Unable …")
+                       in AppFeatures must provide a recovery action block `{ ... }`
 
 One line can step outside a rule with its reason beside it:
     DispatchSemaphore(value: 0)   // runtime-lint: allow blocking-sync — why
@@ -115,6 +117,22 @@ def scan() -> list[tuple[str, int, str, str]]:
                         continue
                     if re.search(pattern, code):
                         breaches.append((rel, lineno, rule, message))
+    # Check every AppFeatures screen for dead-end error EmptyStates (no action closure).
+    features_root = ROOT / "Packages/JellyfinAppKit/Sources/AppFeatures"
+    error_empty_re = re.compile(r'EmptyState\(\s*"(?:Can[’\']t|Unable|Session Expired|Failed)')
+    if features_root.exists():
+        for path in sorted(features_root.rglob("*.swift")):
+            rel = path.relative_to(ROOT / "Packages/JellyfinAppKit/Sources").as_posix()
+            lines = path.read_text().splitlines()
+            for idx, raw in enumerate(lines):
+                if not error_empty_re.search(raw):
+                    continue
+                if ALLOW_RE.search(raw) and "dead-end-error" in ALLOW_RE.search(raw).group(1):
+                    continue
+                # Look ahead across the EmptyState(...) call (up to 4 lines) for a trailing action closure `{`.
+                window = "\n".join(lines[idx : min(len(lines), idx + 4)])
+                if ") {" not in window and "){" not in window:
+                    breaches.append((rel, idx + 1, "dead-end-error", "error EmptyState has no recovery action closure `{ ... }`"))
     return breaches
 
 

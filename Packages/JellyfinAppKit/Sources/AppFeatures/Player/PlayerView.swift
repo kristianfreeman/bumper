@@ -40,6 +40,7 @@ struct PlayerView: View {
     @State private var canSplit = false
     /// The split here is side by side (an iPad on its side, a wide Mac window).
     @State private var splitsBeside = false
+    @State private var diagnosticsNote: String?
     @FocusState private var focus: PlayerFocus?
 
     enum PlayerFocus: Hashable { case surface, skip, tab(MoreTab), option(String) }
@@ -349,8 +350,24 @@ struct PlayerView: View {
             .allowsHitTesting(false)                 // a tap still brings up the controls
             .transition(.opacity)
         } else if case .failed(let message) = phase {
-            EmptyState("Can’t Play This", symbol: "exclamationmark.triangle", message: message)
-                .environment(\.theme, .bumper)
+            EmptyState("Can’t Play This", symbol: "exclamationmark.triangle", message: diagnosticsNote.map { "\(message)\n\n\($0)" } ?? message) {
+                Pill("Close", systemImage: "xmark", prominent: true, alwaysShowsTitle: true) {
+                    app.playback = nil
+                }
+                .accessibilityIdentifier("player.error.close")
+                Pill("Send Diagnostics", systemImage: "stethoscope", alwaysShowsTitle: true) {
+                    Task {
+                        do {
+                            let code = try await app.sendDiagnostics(playbackError: message)
+                            diagnosticsNote = "Diagnostics sent (code \(code))."
+                        } catch {
+                            diagnosticsNote = error.localizedDescription
+                        }
+                    }
+                }
+                .accessibilityIdentifier("player.error.diagnostics")
+            }
+            .environment(\.theme, .bumper)
         }
     }
 

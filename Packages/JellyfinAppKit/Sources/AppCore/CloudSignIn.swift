@@ -24,7 +24,16 @@ public struct CloudSignIn: Codable, Sendable, Equatable {
     public var key: String { "\(server.id):\(account.userId)" }
 }
 
-public actor CloudSignIns {
+/// Abstraction over CloudKit private database sign-in storage so multi-device
+/// sync tests can simulate a cluster of devices deterministically in-process.
+public protocol CloudSignInStore: Sendable {
+    var lastError: String? { get async }
+    func load() async -> [CloudSignIn]?
+    @discardableResult func upsert(_ entry: CloudSignIn) async -> Bool
+    @discardableResult func remove(serverId: String, userId: String) async -> Bool
+}
+
+public actor CloudSignIns: CloudSignInStore {
     public static let container = "iCloud.com.kristianfreeman.bumper"
     private static let recordID = CKRecord.ID(recordName: "signed-in")
     private let database: CKDatabase
