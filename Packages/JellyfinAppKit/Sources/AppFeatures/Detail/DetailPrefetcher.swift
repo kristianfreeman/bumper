@@ -58,4 +58,10 @@ final class DetailPrefetcher {
         if ready.count > 200 { ready = ready.filter { $0.value.at.duration(to: .now) < Self.freshness } }
         Task { await ContentCache.shared.store(item, for: Self.cacheKey(item.id)) }
     }
+
+    func clear() {
+        for task in inflight.values { task.cancel() }
+        inflight.removeAll()
+        ready.removeAll()
+    }
 }

@@ -111,7 +111,6 @@ struct ProfileView: View {
             VStack(alignment: wide ? .leading : .center, spacing: MastheadMetrics.lineGap) {
                 Text(model.user?.name ?? app.session?.account.userName ?? "")
                     .font(.pageTitleSmall)
-                    .tracking(BumperFonts.Tracking.pageTitleSmall)
                     .foregroundStyle(theme.primaryText)
                 if model.user?.policy?.isAdministrator == true {
                     Text("Administrator").font(.labelText.weight(.semibold))

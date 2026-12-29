@@ -8,23 +8,32 @@ import SwiftUI
 /// their own, so most people never type an address; Quick Connect and
 /// password-less profiles mean most never type a password with the remote.
 struct OnboardingView: View {
+    var initialServer: ServerRecord? = nil
+    var onCancel: (() -> Void)? = nil
     @Environment(\.theme) private var theme
     @State private var server: ServerRecord?
+
+    init(initialServer: ServerRecord? = nil, onCancel: (() -> Void)? = nil) {
+        self.initialServer = initialServer
+        self.onCancel = onCancel
+        _server = State(initialValue: initialServer)
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 theme.backgroundGradient.ignoresSafeArea()
                 if let server {
-                    SignInView(server: server) { self.server = nil }
+                    SignInView(server: server, onBack: { self.server = nil }, onCancel: onCancel)
                         .transition(.opacity)
                 } else {
-                    ServerConnectView { self.server = $0 }
+                    ServerConnectView(onCancel: onCancel) { self.server = $0 }
                         .transition(.opacity)
                 }
             }
             .animation(Motion.change, value: server)
             .hidesNavigationBar()
+            .tvExitCommand(perform: onCancel)
         }
     }
 }
@@ -51,7 +60,6 @@ private struct OnboardingHeader: View {
             }
             Text(title)
                 .font(.pageTitle)
-                .tracking(BumperFonts.Tracking.pageTitle)
                 .foregroundStyle(theme.primaryText)
             Text(lede)
                 .font(.sectionTitle)
@@ -117,6 +125,7 @@ private struct ServerRowFace: View {
 }
 
 struct ServerConnectView: View {
+    var onCancel: (() -> Void)? = nil
     let onConnected: (ServerRecord) -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
@@ -166,6 +175,10 @@ struct ServerConnectView: View {
                 HStack(spacing: Space.l) {
                     Pill("Type an Address", systemImage: "keyboard", size: .small, alwaysShowsTitle: true) { typing = true }
                         .accessibilityIdentifier("onboarding.address")
+                    if let onCancel {
+                        Pill("Cancel", systemImage: "xmark", size: .small, alwaysShowsTitle: true, action: onCancel)
+                            .accessibilityIdentifier("onboarding.cancel")
+                    }
                     if connecting != nil && fresh.allSatisfy({ $0.address != connecting }) { ProgressView() }
                 }
                 if let error {
@@ -238,6 +251,7 @@ private struct SectionLabel: View {
 struct SignInView: View {
     let server: ServerRecord
     let onBack: () -> Void
+    var onCancel: (() -> Void)? = nil
     @Environment(AppModel.self) private var app
     @Environment(\.theme) private var theme
     @State private var users: [UserDto] = []
@@ -280,6 +294,10 @@ struct SignInView: View {
                     .accessibilityIdentifier("onboarding.signIn")
                     Pill("Other Server", systemImage: "arrow.left", size: .small, alwaysShowsTitle: true, action: onBack)
                         .accessibilityIdentifier("onboarding.back")
+                    if let onCancel {
+                        Pill("Cancel", systemImage: "xmark", size: .small, alwaysShowsTitle: true, action: onCancel)
+                            .accessibilityIdentifier("onboarding.cancel")
+                    }
                 }
                 .fixedSize()                  // never squeezed narrower than their labels (a click on the text missed)
                 .tvFocusSection()

@@ -1,5 +1,6 @@
 public import Foundation
 public import JellyfinAPI
+import Synchronization
 
 /// The subtitles and audio you last chose in a show, for its next episode:
 /// Off stays off, English SDH stays English SDH, Japanese audio stays
@@ -56,18 +57,40 @@ public struct TrackPreference: Codable, Sendable, Equatable {
     }
 }
 
-/// Track choices by show, in this device's defaults (the most recent 300).
+/// Track choices by show, in this device's defaults (the most recent 300),
+/// isolated per account.
 public final class TrackMemory: @unchecked Sendable {
     private let defaults: UserDefaults
-    private static let key = "tracks.byShow"
+    private let accountId = Mutex<String?>(nil)
+    private static let baseKey = "tracks.byShow"
     private static let limit = 300
 
-    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    public init(defaults: UserDefaults = .standard, accountId: String? = nil) {
+        self.defaults = defaults
+        self.accountId.withLock { $0 = accountId }
+    }
+
+    private var key: String {
+        accountId.withLock { $0 }.map { "\(Self.baseKey).\($0)" } ?? Self.baseKey
+    }
+
+    /// Switches per-show track memory to `accountId`, migrating legacy unscoped
+    /// choices once for the first account.
+    public func attach(account accountId: String?) {
+        if let accountId, !defaults.bool(forKey: "\(Self.baseKey).migrated") {
+            let scoped = "\(Self.baseKey).\(accountId)"
+            if defaults.object(forKey: scoped) == nil, let existing = defaults.data(forKey: Self.baseKey) {
+                defaults.set(existing, forKey: scoped)
+            }
+            defaults.set(true, forKey: "\(Self.baseKey).migrated")
+        }
+        self.accountId.withLock { $0 = accountId }
+    }
 
     private struct Entry: Codable { var preference: TrackPreference; var at: Date }
 
     private func all() -> [String: Entry] {
-        guard let data = defaults.data(forKey: Self.key) else { return [:] }
+        guard let data = defaults.data(forKey: key) else { return [:] }
         return (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
     }
 
@@ -81,6 +104,6 @@ public final class TrackMemory: @unchecked Sendable {
         if entries.count > Self.limit {
             for (key, _) in entries.sorted(by: { $0.value.at < $1.value.at }).prefix(entries.count - Self.limit) { entries[key] = nil }
         }
-        defaults.set(try? JSONEncoder().encode(entries), forKey: Self.key)
+        defaults.set(try? JSONEncoder().encode(entries), forKey: key)
     }
 }

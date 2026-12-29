@@ -88,7 +88,6 @@ struct PersonPage: View {
                 VStack(alignment: .leading, spacing: MastheadMetrics.lineGap) {
                     Text(name)
                         .font(.pageTitleSmall)
-                        .tracking(BumperFonts.Tracking.pageTitleSmall)
                         .foregroundStyle(theme.primaryText)
                         .lineLimit(2).minimumScaleFactor(0.7)
                         .accessibilityIdentifier("person.name")

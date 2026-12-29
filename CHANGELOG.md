@@ -5,6 +5,19 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.8.0
+
+Per-profile accounts on Apple TV and across all devices, plus a return to the default system font.
+
+Profiles & accounts
+- Apple TV profiles in Control Center now keep each person's sign-in, preferences, caches, iCloud sync, and Top Shelf completely separate, while remembering configured Jellyfin server addresses so other family members don't have to re-type remote URLs.
+- User preferences (theme, custom accent, subtitles, hidden libraries, Continue Watching window, spoiler hiding, theme music, audiobooks), library order, per-show track memory, queues, and disk caches are now isolated per Jellyfin account across Apple TV, iPhone, iPad, and Mac.
+- Added an Add Account option in Settings on every platform so you can keep multiple Jellyfin profiles signed in and switch between them without signing out.
+
+Typography
+- Reverted display headings back to the default system font (San Francisco) across every platform.
+- Replaced the serif initials in profile monograms with clean SF Rounded initials.
+
 ## 0.7.5
 
 Fixed Apple TV Settings scrolling and multi-section list navigation.

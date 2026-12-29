@@ -73,7 +73,6 @@ let package = Package(
             name: "DesignSystem",
             dependencies: ["AppCore", "JellyfinAPI", "Instrumentation"],
             exclude: ["Primitives/README.md"],
-            resources: [.copy("Fonts")],
             swiftSettings: uiSwift
         ),
         .target(

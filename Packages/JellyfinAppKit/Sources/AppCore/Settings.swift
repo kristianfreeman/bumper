@@ -88,10 +88,20 @@ public enum SubtitleSize {
 @MainActor
 @Observable
 public final class AppSettings {
+    /// Preferences that belong to a person (isolated per Jellyfin account and
+    /// synced via iCloud). Everything else belongs to the device itself.
+    public static let userScopedKeys: Set<String> = SettingsSync.keys
+
+    public static func storageKey(for key: String, accountId: String?) -> String {
+        guard let accountId, userScopedKeys.contains(key) else { return key }
+        return "account.\(accountId).\(key)"
+    }
+
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored public private(set) var accountId: String?
     /// iCloud: your preferences on your other devices (nil in tests, -mock).
     @ObservationIgnored public var sync: SettingsSync?
-    /// Applying another device's change: don't send it back.
+    /// Applying another device's change or switching accounts: don't push back.
     @ObservationIgnored private var applyingRemote = false
 
     public var enginePreference: EnginePreference { didSet { save(enginePreference.rawValue, "playback.engine") } }
@@ -117,6 +127,8 @@ public final class AppSettings {
     /// Developer HUD with live perf metrics + budgets.
     public var showPerformanceHUD: Bool { didSet { save(showPerformanceHUD, "debug.perfHUD") } }
     public var themeId: String { didSet { save(themeId, "appearance.theme") } }
+    /// Custom accent override index (nil = theme's own accent).
+    public var customAccentIndex: Int? { didSet { saveOptional(customAccentIndex, "appearance.accent") } }
     /// Series theme songs on detail pages.
     public var playThemeMusic: Bool { didSet { save(playThemeMusic, "detail.themeMusic") } }
     public var themeMusicForMovies: Bool { didSet { save(themeMusicForMovies, "detail.themeMusicMovies") } }
@@ -138,8 +150,10 @@ public final class AppSettings {
     /// What Download does without asking ("original", "high", "medium", "small").
     public var downloadQuality: String { didSet { save(downloadQuality, "downloads.quality") } }
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, accountId: String? = nil) {
         self.defaults = defaults
+        self.accountId = accountId
+        let k: (String) -> String = { Self.storageKey(for: $0, accountId: accountId) }
         enginePreference = EnginePreference(rawValue: defaults.string(forKey: "playback.engine") ?? "") ?? .automatic
         maxBitrate = defaults.object(forKey: "playback.maxBitrate") as? Int
         downloadsOverCellular = defaults.object(forKey: "downloads.cellular") as? Bool ?? false
@@ -147,23 +161,24 @@ public final class AppSettings {
         matchContent = defaults.object(forKey: "playback.matchContent") as? Bool ?? true
         speakersButton = defaults.bool(forKey: "player.speakersButton")          // off unless chosen (a launch argument reads too)
         preferPassthrough = defaults.object(forKey: "playback.passthrough") as? Bool ?? true
-        subtitleMode = SubtitleMode(rawValue: defaults.string(forKey: "subtitles.mode") ?? "") ?? .always
-        subtitleScale = defaults.object(forKey: "subtitles.scale") as? Double ?? 1.0
-        subtitleStyle = SubtitleStyle(rawValue: defaults.string(forKey: "subtitles.style") ?? "") ?? .classic
-        subtitleFont = SubtitleFont(rawValue: defaults.string(forKey: "subtitles.font") ?? "") ?? .system
-        audiobookRate = defaults.object(forKey: "audiobooks.rate") as? Double ?? 1.0
-        smartSpeed = defaults.object(forKey: "audiobooks.smartSpeed") as? Bool ?? false
-        autoplayNextEpisode = defaults.object(forKey: "playback.autoplayNext") as? Bool ?? true
-        skipIntrosAutomatically = defaults.object(forKey: "playback.autoSkipIntro") as? Bool ?? false
+        subtitleMode = SubtitleMode(rawValue: defaults.string(forKey: k("subtitles.mode")) ?? "") ?? .always
+        subtitleScale = defaults.object(forKey: k("subtitles.scale")) as? Double ?? 1.0
+        subtitleStyle = SubtitleStyle(rawValue: defaults.string(forKey: k("subtitles.style")) ?? "") ?? .classic
+        subtitleFont = SubtitleFont(rawValue: defaults.string(forKey: k("subtitles.font")) ?? "") ?? .system
+        audiobookRate = defaults.object(forKey: k("audiobooks.rate")) as? Double ?? 1.0
+        smartSpeed = defaults.object(forKey: k("audiobooks.smartSpeed")) as? Bool ?? false
+        autoplayNextEpisode = defaults.object(forKey: k("playback.autoplayNext")) as? Bool ?? true
+        skipIntrosAutomatically = defaults.object(forKey: k("playback.autoSkipIntro")) as? Bool ?? false
         showPerformanceHUD = defaults.object(forKey: "debug.perfHUD") as? Bool ?? false
-        themeId = defaults.string(forKey: "appearance.theme") ?? Self.defaultTheme
-        playThemeMusic = defaults.object(forKey: "detail.themeMusic") as? Bool ?? true
-        themeMusicForMovies = defaults.object(forKey: "detail.themeMusicMovies") as? Bool ?? false
-        onlineThemeFallback = defaults.object(forKey: "detail.themeMusicOnline") as? Bool ?? true
-        hideSpoilers = defaults.object(forKey: "browse.hideSpoilers") as? Bool ?? true
-        hiddenLibraries = Set(defaults.stringArray(forKey: "browse.hiddenLibraries") ?? [])
-        continueWatchingWindow = ContinueWatchingWindow(rawValue: defaults.string(forKey: "browse.continueWatching") ?? "") ?? .week
-        disableTranscoding = defaults.object(forKey: "playback.disableTranscoding") as? Bool ?? false
+        themeId = defaults.string(forKey: k("appearance.theme")) ?? Self.defaultTheme
+        customAccentIndex = defaults.object(forKey: k("appearance.accent")) as? Int
+        playThemeMusic = defaults.object(forKey: k("detail.themeMusic")) as? Bool ?? true
+        themeMusicForMovies = defaults.object(forKey: k("detail.themeMusicMovies")) as? Bool ?? false
+        onlineThemeFallback = defaults.object(forKey: k("detail.themeMusicOnline")) as? Bool ?? true
+        hideSpoilers = defaults.object(forKey: k("browse.hideSpoilers")) as? Bool ?? true
+        hiddenLibraries = Set(defaults.stringArray(forKey: k("browse.hiddenLibraries")) ?? [])
+        continueWatchingWindow = ContinueWatchingWindow(rawValue: defaults.string(forKey: k("browse.continueWatching")) ?? "") ?? .week
+        disableTranscoding = defaults.object(forKey: k("playback.disableTranscoding")) as? Bool ?? false
         allowRemote = defaults.object(forKey: "companion.allowRemote") as? Bool ?? true
     }
 
@@ -171,31 +186,59 @@ public final class AppSettings {
     public static let defaultTheme = "bumper"
 
     private func save(_ value: Any, _ key: String) {
-        defaults.set(value, forKey: key)
+        defaults.set(value, forKey: Self.storageKey(for: key, accountId: accountId))
         if !applyingRemote { sync?.push(value, forKey: key) }
     }
 
-    /// Another device changed something: what syncs, read again (only what
-    /// differs is set, so nothing re-renders for no reason).
+    private func saveOptional(_ value: Any?, _ key: String) {
+        let target = Self.storageKey(for: key, accountId: accountId)
+        if let value { defaults.set(value, forKey: target) } else { defaults.removeObject(forKey: target) }
+        if !applyingRemote { sync?.push(value, forKey: key) }
+    }
+
+    /// Switches user-scoped preferences to `accountId` (nil when signed out),
+    /// migrating legacy unscoped preferences once for the first account so
+    /// existing installs keep their settings while additional accounts start
+    /// clean and isolated.
+    public func attach(account accountId: String?) {
+        if let accountId, !defaults.bool(forKey: "account.settings.migrated") {
+            let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            for key in Self.userScopedKeys where args[key] == nil {
+                let scoped = Self.storageKey(for: key, accountId: accountId)
+                if defaults.object(forKey: scoped) == nil, let existing = defaults.object(forKey: key) {
+                    defaults.set(existing, forKey: scoped)
+                }
+            }
+            defaults.set(true, forKey: "account.settings.migrated")
+        }
+        self.accountId = accountId
+        reloadSynced()
+    }
+
+    /// Another device changed something, or the active account changed: reload
+    /// all user-scoped preferences (only what differs is set, so nothing
+    /// re-renders for no reason).
     public func reloadSynced() {
         applyingRemote = true
         defer { applyingRemote = false }
+        let k: (String) -> String = { Self.storageKey(for: $0, accountId: self.accountId) }
         func set<T: Equatable>(_ path: ReferenceWritableKeyPath<AppSettings, T>, _ value: T) { if self[keyPath: path] != value { self[keyPath: path] = value } }
-        set(\.subtitleMode, SubtitleMode(rawValue: defaults.string(forKey: "subtitles.mode") ?? "") ?? .always)
-        set(\.subtitleScale, defaults.object(forKey: "subtitles.scale") as? Double ?? 1.0)
-        set(\.subtitleStyle, SubtitleStyle(rawValue: defaults.string(forKey: "subtitles.style") ?? "") ?? .classic)
-        set(\.subtitleFont, SubtitleFont(rawValue: defaults.string(forKey: "subtitles.font") ?? "") ?? .system)
-        set(\.audiobookRate, defaults.object(forKey: "audiobooks.rate") as? Double ?? 1.0)
-        set(\.smartSpeed, defaults.object(forKey: "audiobooks.smartSpeed") as? Bool ?? false)
-        set(\.autoplayNextEpisode, defaults.object(forKey: "playback.autoplayNext") as? Bool ?? true)
-        set(\.skipIntrosAutomatically, defaults.object(forKey: "playback.autoSkipIntro") as? Bool ?? false)
-        set(\.themeId, defaults.string(forKey: "appearance.theme") ?? Self.defaultTheme)
-        set(\.playThemeMusic, defaults.object(forKey: "detail.themeMusic") as? Bool ?? true)
-        set(\.themeMusicForMovies, defaults.object(forKey: "detail.themeMusicMovies") as? Bool ?? false)
-        set(\.onlineThemeFallback, defaults.object(forKey: "detail.themeMusicOnline") as? Bool ?? true)
-        set(\.hideSpoilers, defaults.object(forKey: "browse.hideSpoilers") as? Bool ?? true)
-        set(\.hiddenLibraries, Set(defaults.stringArray(forKey: "browse.hiddenLibraries") ?? []))
-        set(\.continueWatchingWindow, ContinueWatchingWindow(rawValue: defaults.string(forKey: "browse.continueWatching") ?? "") ?? .week)
-        set(\.disableTranscoding, defaults.object(forKey: "playback.disableTranscoding") as? Bool ?? false)
+        set(\.subtitleMode, SubtitleMode(rawValue: defaults.string(forKey: k("subtitles.mode")) ?? "") ?? .always)
+        set(\.subtitleScale, defaults.object(forKey: k("subtitles.scale")) as? Double ?? 1.0)
+        set(\.subtitleStyle, SubtitleStyle(rawValue: defaults.string(forKey: k("subtitles.style")) ?? "") ?? .classic)
+        set(\.subtitleFont, SubtitleFont(rawValue: defaults.string(forKey: k("subtitles.font")) ?? "") ?? .system)
+        set(\.audiobookRate, defaults.object(forKey: k("audiobooks.rate")) as? Double ?? 1.0)
+        set(\.smartSpeed, defaults.object(forKey: k("audiobooks.smartSpeed")) as? Bool ?? false)
+        set(\.autoplayNextEpisode, defaults.object(forKey: k("playback.autoplayNext")) as? Bool ?? true)
+        set(\.skipIntrosAutomatically, defaults.object(forKey: k("playback.autoSkipIntro")) as? Bool ?? false)
+        set(\.themeId, defaults.string(forKey: k("appearance.theme")) ?? Self.defaultTheme)
+        set(\.customAccentIndex, defaults.object(forKey: k("appearance.accent")) as? Int)
+        set(\.playThemeMusic, defaults.object(forKey: k("detail.themeMusic")) as? Bool ?? true)
+        set(\.themeMusicForMovies, defaults.object(forKey: k("detail.themeMusicMovies")) as? Bool ?? false)
+        set(\.onlineThemeFallback, defaults.object(forKey: k("detail.themeMusicOnline")) as? Bool ?? true)
+        set(\.hideSpoilers, defaults.object(forKey: k("browse.hideSpoilers")) as? Bool ?? true)
+        set(\.hiddenLibraries, Set(defaults.stringArray(forKey: k("browse.hiddenLibraries")) ?? []))
+        set(\.continueWatchingWindow, ContinueWatchingWindow(rawValue: defaults.string(forKey: k("browse.continueWatching")) ?? "") ?? .week)
+        set(\.disableTranscoding, defaults.object(forKey: k("playback.disableTranscoding")) as? Bool ?? false)
     }
 }

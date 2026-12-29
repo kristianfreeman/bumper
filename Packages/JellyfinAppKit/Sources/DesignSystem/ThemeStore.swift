@@ -18,7 +18,7 @@ public final class ThemeStore {
     public private(set) var purchaseInFlight = false
     public var customAccentIndex: Int? {
         didSet {
-            UserDefaults.standard.set(customAccentIndex, forKey: "appearance.accent")
+            if settings.customAccentIndex != customAccentIndex { settings.customAccentIndex = customAccentIndex }
             apply()
         }
     }
@@ -31,7 +31,8 @@ public final class ThemeStore {
         self.settings = settings
         theme = Theme.named(settings.themeId)
         isUnlocked = Monetization.themesUnlockedForEveryone
-        customAccentIndex = UserDefaults.standard.object(forKey: "appearance.accent") as? Int
+        customAccentIndex = settings.customAccentIndex
+        apply()
         updates = Task { [weak self] in
             for await update in Transaction.updates {
                 if case .verified(let tx) = update { await tx.finish() }
@@ -39,6 +40,11 @@ public final class ThemeStore {
             }
         }
         Task { await refreshEntitlements(); await loadProduct() }
+    }
+
+    public func reload() {
+        if customAccentIndex != settings.customAccentIndex { customAccentIndex = settings.customAccentIndex }
+        apply()
     }
 
     public func select(_ candidate: Theme) {

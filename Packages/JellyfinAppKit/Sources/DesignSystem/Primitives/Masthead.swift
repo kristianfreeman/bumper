@@ -38,7 +38,6 @@ public struct Masthead<Byline: View, Actions: View>: View {
                 .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: MastheadMetrics.radius)))
             VStack(alignment: wide ? .leading : .center, spacing: MastheadMetrics.lineGap) {
                 Text(title).font(.pageTitleSmall)
-                    .tracking(BumperFonts.Tracking.pageTitleSmall)
                     .foregroundStyle(theme.primaryText)
                     .lineLimit(3).multilineTextAlignment(wide ? .leading : .center)
                 byline

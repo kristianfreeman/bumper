@@ -8,11 +8,30 @@ public import JellyfinAPI
 @MainActor
 public final class LibraryUsage {
     private let defaults: UserDefaults
-    private let key = "libraries.usage"
+    private static let baseKey = "libraries.usage"
+    public private(set) var accountId: String?
     public private(set) var scores: [String: Double]
 
-    public init(defaults: UserDefaults = .standard) {
+    private var key: String { accountId.map { "\(Self.baseKey).\($0)" } ?? Self.baseKey }
+
+    public init(defaults: UserDefaults = .standard, accountId: String? = nil) {
         self.defaults = defaults
+        self.accountId = accountId
+        let storageKey = accountId.map { "\(Self.baseKey).\($0)" } ?? Self.baseKey
+        scores = defaults.dictionary(forKey: storageKey) as? [String: Double] ?? [:]
+    }
+
+    /// Switches library usage history to `accountId`, migrating legacy unscoped
+    /// scores once for the first account.
+    public func attach(account accountId: String?) {
+        if let accountId, !defaults.bool(forKey: "\(Self.baseKey).migrated") {
+            let scoped = "\(Self.baseKey).\(accountId)"
+            if defaults.object(forKey: scoped) == nil, let existing = defaults.dictionary(forKey: Self.baseKey) {
+                defaults.set(existing, forKey: scoped)
+            }
+            defaults.set(true, forKey: "\(Self.baseKey).migrated")
+        }
+        self.accountId = accountId
         scores = defaults.dictionary(forKey: key) as? [String: Double] ?? [:]
     }
 

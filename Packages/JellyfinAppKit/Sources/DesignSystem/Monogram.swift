@@ -1,8 +1,8 @@
 public import SwiftUI
 
-/// A person without a picture: their initials in a serif, on a warm colour
-/// picked from their name (the same name always gets the same colour). No
-/// cyan — that's for focus and what's playing.
+/// A person without a picture: their initials in clean rounded SF, on a warm
+/// colour picked from their name (the same name always gets the same colour).
+/// No cyan — that's for focus and what's playing.
 public struct Monogram: View {
     let name: String
     let size: CGFloat
@@ -41,7 +41,7 @@ public struct Monogram: View {
         ZStack {
             LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing)
             Text(Self.initials(name))
-                .font(.system(size: size * (Self.initials(name).count > 1 ? 0.38 : 0.46), weight: .bold, design: .serif))
+                .font(.system(size: size * (Self.initials(name).count > 1 ? 0.38 : 0.46), weight: .bold, design: .rounded))
                 .foregroundStyle(Color(red: 0.92, green: 0.89, blue: 0.82))           // paper
                 .shadow(color: .black.opacity(Dim.wash), radius: size * 0.02, y: size * 0.015)
         }

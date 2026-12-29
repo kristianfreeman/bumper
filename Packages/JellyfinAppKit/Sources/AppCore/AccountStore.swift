@@ -63,6 +63,10 @@ public final class AccountStore {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let keychain: Keychain
+    /// Optional user-independent Keychain on tvOS: remembers known Jellyfin
+    /// server URLs (no credentials) across Apple TV profiles on the same TV so
+    /// switching to another family member's profile skips typing the URL again.
+    @ObservationIgnored private let sharedServers: Keychain?
     @ObservationIgnored private let protocolClasses: [AnyClass]
     @ObservationIgnored private var sessions: [String: URLSession] = [:]
     /// Your sign-ins on your other devices (CloudKit); nil in tests.
@@ -73,15 +77,23 @@ public final class AccountStore {
         static let accounts = "accounts.accounts"
         static let active = "accounts.active"
         static let deviceId = "device.id"
+        static let sharedServers = "shared.servers"
     }
 
     /// - Parameter protocolClasses: injected URLProtocols (the mock server in UI tests).
-    public init(defaults: UserDefaults = .standard, keychain: Keychain = Keychain(), protocolClasses: [AnyClass] = []) {
+    public init(defaults: UserDefaults = .standard, keychain: Keychain = Keychain(), sharedServers: Keychain? = nil, protocolClasses: [AnyClass] = []) {
         self.defaults = defaults
         self.keychain = keychain
+        self.sharedServers = sharedServers
         self.protocolClasses = protocolClasses
         let decoder = JSONDecoder()
         if let data = defaults.data(forKey: Keys.servers), let s = try? decoder.decode([ServerRecord].self, from: data) { servers = s }
+        if let raw = sharedServers?.get(Keys.sharedServers),
+           let shared = try? decoder.decode([ServerRecord].self, from: Data(raw.utf8)) {
+            for s in shared where !servers.contains(where: { $0.id == s.id }) {
+                servers.append(s)
+            }
+        }
         if let data = defaults.data(forKey: Keys.accounts), let a = try? decoder.decode([AccountRecord].self, from: data) { accounts = a }
         activeAccountId = defaults.string(forKey: Keys.active)
     }
@@ -249,8 +261,12 @@ public final class AccountStore {
 
     private func persist() {
         let encoder = JSONEncoder()
-        defaults.set(try? encoder.encode(servers), forKey: Keys.servers)
+        let encodedServers = try? encoder.encode(servers)
+        defaults.set(encodedServers, forKey: Keys.servers)
         defaults.set(try? encoder.encode(accounts), forKey: Keys.accounts)
         defaults.set(activeAccountId, forKey: Keys.active)
+        if let sharedServers, let encodedServers, let text = String(data: encodedServers, encoding: .utf8) {
+            sharedServers.set(text, for: Keys.sharedServers)
+        }
     }
 }

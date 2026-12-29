@@ -10,19 +10,26 @@ public struct Keychain: Sendable {
     /// iCloud Keychain: the item goes to this person's other devices
     /// (end-to-end encrypted; the same app on each reads it).
     public let synchronizable: Bool
+    /// tvOS multi-user (`runs-as-current-user-with-user-independent-keychain`):
+    /// false (the default) isolates every item per Apple TV user profile;
+    /// true shares a non-secret item (like known server URLs) across profiles
+    /// on the same Apple TV.
+    public let userIndependent: Bool
     /// In-process tests: kept here instead, gone with the process (nothing
     /// written to the Mac's own Keychain, nothing for a test to find later).
     private let memory: Memory?
 
-    public init(service: String = Brand.bundleIdentifier, synchronizable: Bool = false) {
+    public init(service: String = Brand.bundleIdentifier, synchronizable: Bool = false, userIndependent: Bool = false) {
         self.service = service
         self.synchronizable = synchronizable
+        self.userIndependent = userIndependent
         memory = nil
     }
 
     private init(memory: Memory) {
         service = "memory"
         synchronizable = false
+        userIndependent = false
         self.memory = memory
     }
 
@@ -61,6 +68,9 @@ public struct Keychain: Sendable {
     private func baseQuery(_ account: String) -> [CFString: Any] {
         var q: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
         if synchronizable { q[kSecAttrSynchronizable] = kCFBooleanTrue }
+        #if os(tvOS)
+        if userIndependent { q[kSecUseUserIndependentKeychain] = kCFBooleanTrue }
+        #endif
         return q
     }
 

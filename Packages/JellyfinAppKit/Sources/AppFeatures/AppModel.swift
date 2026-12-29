@@ -279,7 +279,7 @@ final class AppModel {
     let themes: ThemeStore
     let sleepTimer = SleepTimer()
     /// The subtitles and audio last chosen in each show (for its next episode).
-    let trackMemory = TrackMemory()
+    let trackMemory: TrackMemory
     /// Which libraries get used most (orders the sidebar, Home and the Top Shelf).
     let libraryUsage: LibraryUsage
     /// The server's libraries, most used first (set as the sidebar loads them).
@@ -323,6 +323,8 @@ final class AppModel {
     /// its Now Playing screen is up.
     var music: MusicPlayer?
     var showsMusic = false
+    /// Adding another Jellyfin user on this device without signing out the active one.
+    var addingAccount = false
     /// Books by id, filled as libraries load (a card navigates by id).
     @ObservationIgnored var audiobooks: [String: Audiobook] = [:]
     /// Box-set libraries, shown as a Collections row on Movies (no tab).
@@ -383,25 +385,42 @@ final class AppModel {
                 MockMedia.configure(directory: URL(filePath: dir))
             }
         }
+        #if os(tvOS)
+        let sharedServers: Keychain? = (standIns != nil || options.mock)
+            ? nil
+            : Keychain(service: "\(Brand.bundleIdentifier).shared", userIndependent: true)
+        #else
+        let sharedServers: Keychain? = nil
+        #endif
+        accounts = AccountStore(
+            defaults: defaults,
+            keychain: standIns?.keychain ?? Keychain(service: Brand.bundleIdentifier + (options.mock ? ".mock" : "")),
+            sharedServers: sharedServers,
+            protocolClasses: protocols
+        )
+        let initialAccountId = accounts.activeAccountId
         // Your preferences from your other devices (iCloud), before they're read.
-        let sync = options.mock ? nil : SettingsSync(defaults: defaults)
+        let sync = options.mock ? nil : SettingsSync(defaults: defaults, accountId: initialAccountId)
+        settings = AppSettings(defaults: defaults)
+        if let initialAccountId { settings.attach(account: initialAccountId) }
         sync?.pull()
+        settings.reloadSynced()
         if sync != nil {
             let found = SettingsSync.keys.filter { NSUbiquitousKeyValueStore.default.object(forKey: $0) != nil }.count
             TraceFile.write("settings", "iCloud settings: \(found) of \(SettingsSync.keys.count); iCloud account: \(FileManager.default.ubiquityIdentityToken != nil)")
         }
-        settings = AppSettings(defaults: defaults)
         settings.sync = sync
         sync?.seed()
-        sync?.onChange = { [settings] in
+        themes = ThemeStore(settings: settings)
+        sync?.onChange = { [settings, themes] in
             TraceFile.write("settings", "changed on another device")
             settings.reloadSynced()
+            themes.reload()
         }
         sync?.start()
         downloads?.allowsCellular = settings.downloadsOverCellular
         libraryUsage = LibraryUsage(defaults: defaults)
-        accounts = AccountStore(defaults: defaults, keychain: standIns?.keychain ?? Keychain(service: Brand.bundleIdentifier + (options.mock ? ".mock" : "")), protocolClasses: protocols)
-        themes = ThemeStore(settings: settings)
+        trackMemory = TrackMemory(defaults: defaults)
         capabilities = Perf.measureSync("capabilities.probe", "launch.capabilities") { DeviceCapabilities.probe() }
 
         if !options.mock { accounts.cloud = CloudSignIns() }               // your sign-in on your other devices
@@ -423,9 +442,8 @@ final class AppModel {
         if Platform.isMac && !options.mock { LocalNetworkAccess.ask() }        // the Mac only asks when the app goes looking
         Self.configureAudioSession()
         InputTrace.install()
-        if let session { queue.attach(account: session.id, sleepTimer: sleepTimer, defaults: defaults); startQueueSync(session) }
-        sessionChanged()                                          // (didSet doesn't run in init)
         self.defaults = defaults
+        sessionChanged()                                          // (didSet doesn't run in init)
         FocusTracker.onFeatured = { [weak self] item in self?.focusedItem = item }
         // Only the TV answers phones: a phone or Mac advertising itself showed
         // up in the phone's list of TVs.
@@ -539,14 +557,50 @@ final class AppModel {
     }
 
     private func sessionChanged() {
+        DetailPrefetcher.shared.clear()
+        playedNow.removeAll()
+        favoriteNow.removeAll()
+        clearedResume.removeAll()
+        libraries = []
+        libraryPlan = nil
+        libraryCounts = [:]
+        audiobooks = [:]
+        collectionLibraries = []
+
+        let accountId = session?.id
+        settings.attach(account: accountId)
+        if let sync = settings.sync {
+            sync.attach(account: accountId)
+            sync.pull()
+            settings.reloadSynced()
+            sync.seed()
+        }
+        themes.reload()
+        libraryUsage.attach(account: accountId)
+        trackMemory.attach(account: accountId)
+
         guard let session else {
-            Task { await searchIndex.clear() }
+            queueSync?.stop()
+            queueSync = nil
+            serverEvents?.cancel()
+            serverEvents = nil
+            removedFromContinueWatching = [:]
+            Task {
+                await ContentCache.shared.setScope(nil)
+                await searchIndex.clear()
+            }
             return
         }
+        queue.attach(account: session.id, sleepTimer: sleepTimer, defaults: defaults)
+        startQueueSync(session)
+        reportCapabilities(session)
         downloads?.use(session.client, for: session.account.id)
         let downloaded = downloadedSearchItems()
-        let accountId = session.id
-        Task { await searchIndex.attach(accountId: accountId, downloads: downloaded) }
+        let id = session.id
+        Task {
+            await ContentCache.shared.setScope(id)
+            await searchIndex.attach(accountId: id, downloads: downloaded)
+        }
     }
 
     func downloadedSearchItems() -> [BaseItem] {
@@ -623,10 +677,8 @@ final class AppModel {
     }
 
     func didSignIn(_ session: UserSession) {
+        addingAccount = false
         self.session = session
-        queue.attach(account: session.id, sleepTimer: sleepTimer, defaults: defaults)
-        startQueueSync(session)
-        reportCapabilities(session)
     }
 
     func signOut() {
@@ -634,9 +686,6 @@ final class AppModel {
         let client = session.client
         Task { try? await client.logout() }
         accounts.signOut(session.account.id)
-        playedNow.removeAll()
-        favoriteNow.removeAll()
-        clearedResume.removeAll()
         self.session = nil
         Task { await ContentCache.shared.removeAll(); await searchIndex.clear() }
     }
@@ -649,9 +698,6 @@ final class AppModel {
     }
 
     func switchAccount(_ id: String) {
-        playedNow.removeAll()
-        favoriteNow.removeAll()
-        clearedResume.removeAll()
         session = accounts.switchTo(id)
     }
 

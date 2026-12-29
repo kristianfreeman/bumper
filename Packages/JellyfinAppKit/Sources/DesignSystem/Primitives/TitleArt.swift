@@ -31,8 +31,7 @@ public struct TitleArt: View {
                 .frame(width: box.width, height: box.height, alignment: .bottomLeading)
         } else {
             Text(item.name ?? "")
-                .font(BumperFonts.display(size: fontSize, weight: small ? .extrabold : .black))
-                .tracking(BumperFonts.Tracking.titleArt(fontSize: fontSize))
+                .font(.system(size: fontSize, weight: .bold))
                 .foregroundStyle(theme.primaryText)
                 .lineLimit(small ? 1 : 2)
                 .minimumScaleFactor(0.8)

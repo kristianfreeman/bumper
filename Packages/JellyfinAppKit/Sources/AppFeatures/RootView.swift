@@ -139,6 +139,11 @@ struct RootView: View {
                 .environment(\.theme, theme)
                 .environment(\.jellyfin, app.session?.client)
         }
+        .fullScreen(isPresented: $app.addingAccount) {
+            OnboardingView(initialServer: app.session?.server) { app.addingAccount = false }
+                .environment(app)
+                .environment(\.theme, theme)
+        }
     }
 }
 

@@ -10,12 +10,31 @@ import Instrumentation
 public actor ContentCache {
     public static let shared = ContentCache()
 
-    private let directory: URL
+    private let root: URL
+    private var directory: URL
+    private var scope: String?
     private var memory: [String: Data] = [:]
 
     public init(name: String = "content") {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        directory = caches.appending(path: name, directoryHint: .isDirectory)
+        let base = caches.appending(path: name, directoryHint: .isDirectory)
+        root = base
+        directory = base
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    /// Partitions both in-memory and on-disk caches per account so switching
+    /// users never flashes or leaks another user's cached items, while keeping
+    /// each account's warm cache on disk for instant switches back.
+    public func setScope(_ scope: String?) {
+        guard self.scope != scope else { return }
+        self.scope = scope
+        memory.removeAll()
+        if let scope, !scope.isEmpty {
+            directory = root.appending(path: Self.safeName(scope), directoryHint: .isDirectory)
+        } else {
+            directory = root
+        }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
@@ -39,7 +58,10 @@ public actor ContentCache {
     }
 
     private func file(_ key: String) -> URL {
-        let safe = key.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }
-        return directory.appending(path: String(safe) + ".json")
+        directory.appending(path: Self.safeName(key) + ".json")
+    }
+
+    private static func safeName(_ raw: String) -> String {
+        String(raw.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
     }
 }

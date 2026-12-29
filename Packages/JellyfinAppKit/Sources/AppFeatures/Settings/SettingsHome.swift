@@ -499,6 +499,10 @@ private struct AccountCard: View {
                         ForEach(app.accounts.accounts.filter { $0.id != session.id }) { other in
                             Pill("Switch to \(other.userName)", systemImage: "person.2", size: .small, alwaysShowsTitle: true) { app.switchAccount(other.id) }
                         }
+                        Pill("Add Account", systemImage: "person.badge.plus", size: .small, alwaysShowsTitle: true) {
+                            app.addingAccount = true
+                        }
+                        .accessibilityIdentifier("settings.addAccount")
                         Pill("Approve a Device", systemImage: "iphone.and.arrow.forward", size: .small, alwaysShowsTitle: true) {
                             approving = true
                         }
@@ -740,6 +744,8 @@ private struct FormAccount: View {
             ForEach(app.accounts.accounts.filter { $0.id != session.id }) { other in
                 Button("Switch to \(other.userName)", systemImage: "person.2") { app.switchAccount(other.id) }
             }
+            Button("Add Account", systemImage: "person.badge.plus") { app.addingAccount = true }
+                .accessibilityIdentifier("settings.addAccount")
             Button("Approve a Device", systemImage: "iphone.and.arrow.forward") { approving = true }
                 .accessibilityIdentifier("settings.approve")
                 .approvesDevices(isPresented: $approving)

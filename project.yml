@@ -17,7 +17,7 @@ settings:
     # ── Branding: the ONLY place the user-facing name lives. ──
     APP_DISPLAY_NAME: Bumper
     PRODUCT_BUNDLE_IDENTIFIER: com.kristianfreeman.bumper
-    MARKETING_VERSION: 0.7.5
+    MARKETING_VERSION: 0.8.0
     CURRENT_PROJECT_VERSION: 1
     # ──────────────────────────────────────────────────────────
     SWIFT_VERSION: "6.0"
@@ -55,6 +55,7 @@ targets:
     entitlements:
       path: App/Bumper.entitlements
       properties:
+        com.apple.developer.user-management: [runs-as-current-user-with-user-independent-keychain]   # per-profile Apple TV storage & Keychain isolation
         com.apple.security.application-groups: [group.com.kristianfreeman.bumper]
         com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)com.kristianfreeman.bumper   # settings sync (SettingsSync), one store for every device
         com.apple.developer.icloud-container-identifiers: [iCloud.com.kristianfreeman.bumper]   # the sign-in, end-to-end encrypted (CloudSignIns)
@@ -106,6 +107,7 @@ targets:
     entitlements:
       path: TopShelfExtension/BumperTopShelf.entitlements
       properties:
+        com.apple.developer.user-management: [runs-as-current-user-with-user-independent-keychain]   # per-profile Top Shelf snapshot
         com.apple.security.application-groups: [group.com.kristianfreeman.bumper]
     settings:
       base:
