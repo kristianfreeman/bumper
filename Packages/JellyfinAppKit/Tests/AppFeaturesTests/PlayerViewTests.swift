@@ -324,7 +324,10 @@ extension OnScreen {
             // triggering `planTranscode()` or creating a zombie `NativeEngine`.
             screen.app.playback = nil
             try await screen.waitUntilGone("player.surface")
-            try await Task.sleep(for: .milliseconds(150))
+            try await screen.waitUntil("player torn down") {
+                screen.engines.first?.status == .idle && screen.app.player == nil
+            }
+            try await Task.sleep(for: .milliseconds(100))
             #expect(screen.engines.count == 1, "cancellation must never fall back to a second engine")
             #expect(screen.engines.first?.kind == .vlc)
             #expect(screen.engines.first?.status == .idle)
