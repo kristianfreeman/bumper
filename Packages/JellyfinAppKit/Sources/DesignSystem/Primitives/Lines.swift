@@ -163,12 +163,18 @@ public struct PosterStack: View {
 }
 
 /// Lines, one under another; two side by side on a wide page (the TV, a
-/// wide Mac window). Lazy: only lines near the screen are built.
+/// wide Mac window). Short lists render eagerly so tvOS focus never skips
+/// off-screen sections inside a `Page`'s outer `ScrollView`; long lists stay
+/// lazy so hundreds of tracks or artists build on demand.
 public struct LineList<Data: RandomAccessCollection, Row: View>: View where Data.Element: Identifiable {
     let data: Data
     let single: Bool
     let row: (Data.Element) -> Row
     @Environment(\.pageWidth) private var width
+
+    /// Threshold below which rows are materialized eagerly (fixes tvOS focus
+    /// skipping/trapping across off-screen `LazyVGrid`/`LazyVStack` sections).
+    private static var eagerLimit: Int { 32 }
 
     /// `single`: always one column (a track list reads down, not across).
     public init(_ data: Data, single: Bool = false, @ViewBuilder row: @escaping (Data.Element) -> Row) {
@@ -179,7 +185,9 @@ public struct LineList<Data: RandomAccessCollection, Row: View>: View where Data
 
     public var body: some View {
         let columns = single ? 1 : LineMetrics.columns(in: width)
-        if columns > 1 {
+        if data.count <= Self.eagerLimit {
+            eagerBody(columns: columns)
+        } else if columns > 1 {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: LineMetrics.columnGap, alignment: .top), count: columns),
                       alignment: .leading, spacing: LineMetrics.rowGap) {
                 ForEach(data) { item in row(item).id(item.id) }
@@ -187,6 +195,38 @@ public struct LineList<Data: RandomAccessCollection, Row: View>: View where Data
             .tvFocusSection()
         } else {
             LazyVStack(alignment: .leading, spacing: LineMetrics.rowGap) {
+                ForEach(data) { item in row(item).id(item.id) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func eagerBody(columns: Int) -> some View {
+        if columns > 1 {
+            let items = Array(data)
+            let rowCount = (items.count + columns - 1) / columns
+            VStack(alignment: .leading, spacing: LineMetrics.rowGap) {
+                ForEach(0..<rowCount, id: \.self) { r in
+                    HStack(alignment: .top, spacing: LineMetrics.columnGap) {
+                        ForEach(0..<columns, id: \.self) { c in
+                            let index = r * columns + c
+                            if index < items.count {
+                                let item = items[index]
+                                row(item)
+                                    .id(item.id)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                Color.clear
+                                    .frame(maxWidth: .infinity, maxHeight: 1)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
+            }
+            .tvFocusSection()
+        } else {
+            VStack(alignment: .leading, spacing: LineMetrics.rowGap) {
                 ForEach(data) { item in row(item).id(item.id) }
             }
         }

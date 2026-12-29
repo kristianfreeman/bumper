@@ -5,6 +5,13 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.7.5
+
+Fixed Apple TV Settings scrolling and multi-section list navigation.
+
+Apple TV
+- Fixed scrolling on Settings (and other multi-section list pages) on Apple TV, where pressing Down skipped Libraries, Subtitles, and Picture and Sound and got trapped on Look so you couldn't reach Audiobooks or About (including Performance Overlay).
+
 ## 0.7.4
 
 More reliable remote video playback and no background video drain.
