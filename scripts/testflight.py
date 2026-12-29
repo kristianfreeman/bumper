@@ -108,45 +108,53 @@ def main():
     asc = ASC(key_id, issuer)
     print(f"{version} ({args.build}): What to Test from CHANGELOG.md, {len(notes)} characters")
 
-    for p in args.platforms:
-        platform = PLATFORMS[p]
-        deadline = time.time() + 45 * 60
-        build = None
-        while time.time() < deadline:                      # appears a few minutes after upload, then processes
+    remaining = list(args.platforms)
+    deadline = time.time() + 45 * 60
+    while remaining and time.time() < deadline:
+        done_now = []
+        for p in remaining:
+            platform = PLATFORMS[p]
             build = find_build(asc, args.build, platform)
             state = build and build["attributes"].get("processingState")
-            if state == "VALID":
-                break
             if state in ("FAILED", "INVALID"):
                 sys.exit(f"{p}: build {args.build} processing {state}")
-            print(f"{p}: {state or 'not there yet'}; waiting", flush=True)
+            if state != "VALID":
+                print(f"{p}: {state or 'not there yet'}; waiting", flush=True)
+                continue
+
+            bid = build["id"]
+
+            # What to Test (update the existing en-US one, or make it).
+            status, locs = asc.call("GET", f"/builds/{bid}/betaBuildLocalizations")
+            existing = next((l for l in locs.get("data", []) if l["attributes"].get("locale") == "en-US"), None)
+            if existing:
+                status, _ = asc.call("PATCH", f"/betaBuildLocalizations/{existing['id']}",
+                                     {"data": {"type": "betaBuildLocalizations", "id": existing["id"], "attributes": {"whatsNew": notes}}})
+            else:
+                status, _ = asc.call("POST", "/betaBuildLocalizations",
+                                     {"data": {"type": "betaBuildLocalizations", "attributes": {"locale": "en-US", "whatsNew": notes},
+                                               "relationships": {"build": {"data": {"type": "builds", "id": bid}}}}})
+            print(f"{p}: What to Test {'set' if status in (200, 201) else f'failed ({status})'}", flush=True)
+
+            status, _ = asc.call("POST", f"/betaGroups/{GROUP_ID}/relationships/builds", {"data": [{"type": "builds", "id": bid}]})
+            print(f"{p}: in Friends & Family {'yes' if status in (200, 204) else f'failed ({status})'}", flush=True)
+
+            status, body = asc.call("POST", "/betaAppReviewSubmissions",
+                                    {"data": {"type": "betaAppReviewSubmissions", "relationships": {"build": {"data": {"type": "builds", "id": bid}}}}})
+            if status in (200, 201):
+                print(f"{p}: submitted for Beta App Review", flush=True)
+            else:
+                detail = "; ".join(e.get("detail", "") for e in body.get("errors", []))
+                print(f"{p}: review submission {status}: {detail}", flush=True)     # e.g. already approved for this version: none needed
+            done_now.append(p)
+
+        for p in done_now:
+            remaining.remove(p)
+        if remaining:
             time.sleep(30)
-        else:
-            sys.exit(f"{p}: build {args.build} not processed after 45 min")
-        bid = build["id"]
 
-        # What to Test (update the existing en-US one, or make it).
-        status, locs = asc.call("GET", f"/builds/{bid}/betaBuildLocalizations")
-        existing = next((l for l in locs.get("data", []) if l["attributes"].get("locale") == "en-US"), None)
-        if existing:
-            status, _ = asc.call("PATCH", f"/betaBuildLocalizations/{existing['id']}",
-                                 {"data": {"type": "betaBuildLocalizations", "id": existing["id"], "attributes": {"whatsNew": notes}}})
-        else:
-            status, _ = asc.call("POST", "/betaBuildLocalizations",
-                                 {"data": {"type": "betaBuildLocalizations", "attributes": {"locale": "en-US", "whatsNew": notes},
-                                           "relationships": {"build": {"data": {"type": "builds", "id": bid}}}}})
-        print(f"{p}: What to Test {'set' if status in (200, 201) else f'failed ({status})'}")
-
-        status, _ = asc.call("POST", f"/betaGroups/{GROUP_ID}/relationships/builds", {"data": [{"type": "builds", "id": bid}]})
-        print(f"{p}: in Friends & Family {'yes' if status in (200, 204) else f'failed ({status})'}")
-
-        status, body = asc.call("POST", "/betaAppReviewSubmissions",
-                                {"data": {"type": "betaAppReviewSubmissions", "relationships": {"build": {"data": {"type": "builds", "id": bid}}}}})
-        if status in (200, 201):
-            print(f"{p}: submitted for Beta App Review")
-        else:
-            detail = "; ".join(e.get("detail", "") for e in body.get("errors", []))
-            print(f"{p}: review submission {status}: {detail}")     # e.g. already approved for this version: none needed
+    if remaining:
+        sys.exit(f"{', '.join(remaining)}: build {args.build} not processed after 45 min")
 
 
 if __name__ == "__main__":

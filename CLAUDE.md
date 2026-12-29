@@ -74,3 +74,11 @@ Remote playback and engine lifecycle are guarded the same way layout is:
   crash logs, then run `scripts/test.sh chaos` (~6 s) and `scripts/test.sh fast`.
 - `scripts/release.sh` runs `ui-lint.py`, `runtime-lint.py`, and
   `scripts/test.sh fast` automatically before archiving to TestFlight.
+
+## Releases & TestFlight testing notes
+
+Every release MUST update and verify all release/testing notes before calling the release done:
+
+1. Bump `MARKETING_VERSION` in `project.yml`, add a clear user-facing entry in `CHANGELOG.md` (this becomes TestFlight's **What to Test** notes), regenerate `website/changelog/index.html` (`scripts/site-changelog.py`) and `Bumper.xcodeproj` (`xcodegen generate`).
+2. Always run `scripts/release.sh` with `ASC_KEY_ID` and `ASC_ISSUER_ID` so `scripts/testflight.py` sets **What to Test**, adds every platform build to `Friends & Family`, and submits for Beta App Review.
+3. **Never cancel `scripts/release.sh` / `scripts/testflight.py` early**: wait until **every** platform (`tvos`, `ios`, `macos`) reports `What to Test set`, `in Friends & Family yes`, and review submission (or backfill any platform that processed late via `scripts/testflight.py --build <build> --version <ver> --platforms <p>`).
