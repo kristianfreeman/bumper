@@ -130,8 +130,8 @@ private func cardQuery(_ fields: [ItemField] = ItemField.card) -> [URLQueryItem]
 // MARK: - System & auth
 
 extension JellyfinClient {
-    public func publicSystemInfo() async throws -> PublicSystemInfo {
-        try await send(Request(.get, "/System/Info/Public", timeout: 5))
+    public func publicSystemInfo(timeout: TimeInterval = 5) async throws -> PublicSystemInfo {
+        try await send(Request(.get, "/System/Info/Public", timeout: timeout))
     }
 
     public func publicUsers() async throws -> [UserDto] {
@@ -189,28 +189,35 @@ extension JellyfinClient {
 // MARK: - Browsing
 
 extension JellyfinClient {
-    public func userViews() async throws -> ItemsPage {
-        try await send(Request(.get, "/UserViews", query: [.init(name: "userId", value: userId)] + cardQuery()))
+    /// Lightweight library list. Omits unused `fields`/`enableImageTypes`
+    /// metadata (only `id`, `name`, `collectionType`, `type` are read) and uses
+    /// a 30 s default timeout so busy SQLite-backed Jellyfin servers finish
+    /// cleanly instead of dying at 15 s and retrying in a loop.
+    public func userViews(timeout: TimeInterval = 30) async throws -> ItemsPage {
+        try await send(Request(.get, "/UserViews", query: [
+            .init(name: "userId", value: userId),
+            .init(name: "includeExternalContent", value: "false"),
+        ], timeout: timeout))
     }
 
-    public func items(_ query: ItemQuery) async throws -> ItemsPage {
-        try await send(Request(.get, "/Items", query: query.queryItems(userId: userId)))
+    public func items(_ query: ItemQuery, timeout: TimeInterval? = nil) async throws -> ItemsPage {
+        try await send(Request(.get, "/Items", query: query.queryItems(userId: userId), timeout: timeout))
     }
 
     public func item(id: String, fields: [ItemField] = ItemField.detail) async throws -> BaseItem {
         try await send(Request(.get, "/Items/\(id)", query: [.init(name: "userId", value: userId)] + cardQuery(fields)))
     }
 
-    public func resumeItems(limit: Int = 24, mediaTypes: String = "Video") async throws -> ItemsPage {
+    public func resumeItems(limit: Int = 24, mediaTypes: String = "Video", timeout: TimeInterval? = nil) async throws -> ItemsPage {
         try await send(Request(.get, "/UserItems/Resume", query: [
             .init(name: "userId", value: userId),
             .init(name: "limit", value: String(limit)),
             .init(name: "mediaTypes", value: mediaTypes),
             .init(name: "enableTotalRecordCount", value: "false"),
-        ] + cardQuery(ItemField.card + [.dateCreated])))
+        ] + cardQuery(ItemField.card + [.dateCreated]), timeout: timeout))
     }
 
-    public func nextUp(limit: Int = 24, seriesId: String? = nil) async throws -> ItemsPage {
+    public func nextUp(limit: Int = 24, seriesId: String? = nil, timeout: TimeInterval? = nil) async throws -> ItemsPage {
         try await send(Request(.get, "/Shows/NextUp", query: [
             .init(name: "userId", value: userId),
             .init(name: "limit", value: String(limit)),
@@ -218,7 +225,7 @@ extension JellyfinClient {
             .init(name: "enableTotalRecordCount", value: "false"),
             .init(name: "enableResumable", value: "false"),
             .init(name: "enableRewatching", value: "false"),
-        ] + cardQuery(ItemField.card + [.dateCreated])))
+        ] + cardQuery(ItemField.card + [.dateCreated]), timeout: timeout))
     }
 
     public func latest(parentId: String?, limit: Int = 24) async throws -> [BaseItem] {
@@ -276,13 +283,13 @@ extension JellyfinClient {
 
     /// One page of top-level catalog items for the on-device search index.
     /// Minimal fields and no total count keep the server query fast.
-    public func catalogIndexPage(includeItemTypes: [ItemKind], parentId: String? = nil, startIndex: Int = 0, limit: Int = 1000) async throws -> ItemsPage {
+    public func catalogIndexPage(includeItemTypes: [ItemKind], parentId: String? = nil, startIndex: Int = 0, limit: Int = 1000, timeout: TimeInterval = 30) async throws -> ItemsPage {
         var q = ItemQuery(parentId: parentId, includeItemTypes: includeItemTypes, sortBy: ["SortName"], sortOrder: .ascending, limit: limit)
         q.startIndex = startIndex
         q.fields = ItemField.searchIndex
         q.imageTypes = [.primary, .thumb]
         q.enableTotalRecordCount = false
-        return try await items(q)
+        return try await items(q, timeout: timeout)
     }
 
     /// Top-level titles matching `term` (no episodes — fast on large servers).

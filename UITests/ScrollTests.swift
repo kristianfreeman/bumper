@@ -10,11 +10,11 @@ final class ScrollTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-mock", "-reset"]
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["home.pick.play"].exists(within: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["card.resume.movie-0001"].exists(within: 8))
         app.focusSettles()
         let remote = XCUIRemote.shared
         let screen = app.windows.firstMatch.frame
-        var rows: [String] = []
+        var rows: [String] = ["collection.resume"]
         for press in 0..<6 {
             remote.press(.down, movingFocusIn: app)
             app.focusSettles(quiet: 0.2)                             // the page done scrolling to it
@@ -24,16 +24,20 @@ final class ScrollTests: XCTestCase {
             guard let focused = all.first(where: \.hasFocus) else { XCTFail("press \(press): nothing focused"); continue }
             let frame = focused.frame
             XCTAssertTrue(screen.contains(frame.insetBy(dx: 2, dy: 2)), "press \(press): focused \(focused.identifier) is off screen at \(frame)")
-            // The collection holding focus: the nearest title above the focused card.
-            let headers = all.filter { $0.identifier.hasPrefix("collection.") }
-            if let header = headers.filter({ $0.frame.maxY <= frame.minY + 1 }).max(by: { $0.frame.minY < $1.frame.minY }) {
-                if rows.last != header.identifier { rows.append(header.identifier) }
+            // Track each row visited: card collections (`collection.*`) and Discover rows (`discover.*`).
+            if focused.identifier.hasPrefix("discover.") {
+                if rows.last != focused.identifier { rows.append(focused.identifier) }
+            } else {
+                let headers = all.filter { $0.identifier.hasPrefix("collection.") }
+                if let header = headers.filter({ $0.frame.maxY <= frame.minY + 1 }).max(by: { $0.frame.minY < $1.frame.minY }) {
+                    if rows.last != header.identifier { rows.append(header.identifier) }
+                }
             }
             XCTAssertNotEqual(focused.identifier, "", "press \(press): nothing focused")
         }
         print("SCROLL-DEBUG \(rows)")
-        XCTAssertGreaterThanOrEqual(rows.count, 3, "didn't move through three collections: \(rows)")
-        XCTAssertEqual(rows.count, Set(rows).count, "focus went back up to a collection it had left: \(rows)")
+        XCTAssertGreaterThanOrEqual(rows.count, 3, "didn't move through three rows: \(rows)")
+        XCTAssertEqual(rows.count, Set(rows).count, "focus went back up to a row it had left: \(rows)")
     }
 
     private static func flatten(_ element: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {

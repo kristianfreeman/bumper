@@ -20,6 +20,17 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-9-3">
+<h2 id="v0-9-3">0.9.3</h2>
+<p>Fixed Home screen timeouts on busy Jellyfin servers and away-from-home launches across Apple TV, iPhone, iPad, and Mac.</p>
+<h3>Home loading &amp; reliability</h3>
+<ul>
+<li>Decoupled Home's first render (Continue Watching and Next Up) from <code>/UserViews</code> so playable rows appear immediately instead of timing out at 15 seconds when a Jellyfin server's library-view query is slow or backed up on SQLite.</li>
+<li>Deduplicated <code>/UserViews</code> into a single lightweight request (with a 30-second budget and short in-memory cache) instead of firing duplicate concurrent requests at launch, and removed the 30-query genre count storm and immediate background indexing that saturated Jellyfin on startup.</li>
+<li>Cut away-from-home failover from a stuck local address down from 15+ seconds to ~1–3 seconds (3 s fast local Phase 1 timeout, 800 ms local preference window, 3 s probes, macOS wake-from-sleep detection, and background network-change tracking) while rejecting loopback addresses reported by reverse proxies and tunnels.</li>
+<li>Fixed warm library-view cache hiding dead-LAN failover or 401 errors behind "Your Libraries Are Empty", fixed lingering loading skeletons above "Session Expired", kept the iPhone profile/Settings tab accessible while libraries load, and restored automatic sidebar/tab recovery after Local Network permission is granted on every platform.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-9-2">
 <h2 id="v0-9-2">0.9.2</h2>
 <p>Eliminated audio glitching across HDMI, soundbars, AirPlay, Bluetooth, and remote streams, plus automatic failover when picking a previously-used server.</p>

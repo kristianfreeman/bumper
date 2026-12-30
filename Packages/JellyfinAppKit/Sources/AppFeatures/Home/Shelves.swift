@@ -218,20 +218,22 @@ nonisolated enum Shelves {
 
     /// The genres with the most here, biggest first. Computed in 0 ms from
     /// `SearchCatalog` when available, else cached in `ContentCache` (15 min),
-    /// else counted with bounded concurrency in the background so it never
-    /// floods a remote server or throttles visible posters.
+    /// else taken directly from `/Genres` with ZERO per-genre `COUNT(*)`
+    /// full-table scans (which previously saturated Jellyfin's SQLite DB and
+    /// caused Home / `/UserViews` timeouts on cold launch).
     nonisolated static func genreRows(parentId: String?, listedIn: [String], kinds: [ItemKind], client: JellyfinClient,
                                       max: Int, prefix: String, catalog: SearchCatalog? = nil) async -> [BrowseSection] {
-        let counted: [(name: String, count: Int)]
+        let counted: [(name: String, count: Int?)]
         if let catalog, let local = localGenreCounts(parentId: parentId, kinds: kinds, in: catalog), !local.isEmpty {
-            counted = local
+            counted = local.map { ($0.name, Optional($0.count)) }
         } else {
             let cacheKey = "genre-counts-v1-\(client.userId ?? "u")-\(prefix)"
             if let cached = await ContentCache.shared.value(CachedGenreCounts.self, for: cacheKey),
                Date.now.timeIntervalSince(cached.savedAt) < 900, !cached.entries.isEmpty {
-                counted = cached.entries.map { ($0.name, $0.count) }
+                counted = cached.entries.map { ($0.name, Optional($0.count)) }
             } else {
-                // Fetch genre lists across libraries in parallel (not sequentially).
+                // Fetch genre lists across libraries in parallel — no extra
+                // per-genre `COUNT(*)` queries.
                 let allGenres = await withTaskGroup(of: [BaseItem].self) { group in
                     for id in listedIn {
                         group.addTask { (try? await client.genres(parentId: id).items) ?? [] }
@@ -246,42 +248,15 @@ nonisolated enum Shelves {
                     }
                     return names
                 }
-                // Count with bounded concurrency (4 at a time, limit=0) instead of
-                // blasting 30+ simultaneous COUNT(*) queries over a remote link.
-                let fresh = await withTaskGroup(of: (String, Int).self) { group in
-                    var next = 0
-                    let cap = 4
-                    func enqueue() {
-                        guard next < allGenres.count else { return }
-                        let name = allGenres[next]
-                        next += 1
-                        group.addTask {
-                            var q = ItemQuery(parentId: parentId, includeItemTypes: kinds, limit: 0)
-                            q.genres = [name]
-                            q.fields = []
-                            q.imageTypes = []
-                            return (name, (try? await client.items(q))?.totalRecordCount ?? 0)
-                        }
-                    }
-                    for _ in 0..<min(cap, allGenres.count) { enqueue() }
-                    var out: [(String, Int)] = []
-                    for await r in group {
-                        if r.1 > 0 { out.append(r) }
-                        enqueue()
-                    }
-                    return out.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
-                }
-                if !fresh.isEmpty {
-                    let payload = CachedGenreCounts(entries: fresh.map { .init(name: $0.0, count: $0.1) }, savedAt: .now)
-                    await ContentCache.shared.store(payload, for: cacheKey)
-                }
-                counted = fresh
+                counted = allGenres.map { ($0, nil) }
             }
         }
         return counted.prefix(max).map { name, count in
             var q = ItemQuery(parentId: parentId, includeItemTypes: kinds, sortBy: ["Random"], limit: rowLimit)
             q.genres = [name]
-            q.enableTotalRecordCount = false      // count is already known
+            // Only ask the server for a total count lazily when the row scrolls
+            // into view if `SearchCatalog` didn't already compute it locally.
+            q.enableTotalRecordCount = (count == nil)
             var s = shelf("genre-\(prefix)-\(name)", name, subtitle: nil, q, line: .genre)
             s.total = count
             return s

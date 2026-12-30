@@ -91,5 +91,17 @@ struct ServerReachabilityTests {
 
         info.localAddress = "https://public.example.com"
         #expect(ServerReachability.reportedLocalURL(from: info) == nil)
+
+        // Reverse proxies / Cloudflare Tunnel emit loopback `LocalAddress` — must never be saved.
+        info.localAddress = "http://127.0.0.1:8096"
+        #expect(ServerReachability.reportedLocalURL(from: info) == nil)
+        info.localAddress = "http://localhost:8096"
+        #expect(ServerReachability.reportedLocalURL(from: info) == nil)
+
+        // Public IPv6 literals are not local network addresses.
+        #expect(URL(string: "https://[2606:4700::1]:8096")!.isOnLocalNetwork == false)
+        #expect(URL(string: "http://[fe80::1]:8096")!.isOnLocalNetwork == true)
+        #expect(URL(string: "http://127.0.0.1:8096")!.isLoopback == true)
+        #expect(URL(string: "http://localhost:8096")!.isLoopback == true)
     }
 }

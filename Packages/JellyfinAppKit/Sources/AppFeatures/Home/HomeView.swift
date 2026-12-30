@@ -80,11 +80,30 @@ final class HomeModel {
     private(set) var sections: [BrowseSection] = []
     private(set) var unreachable: UnreachableReason?
     private(set) var loadedOnce = false
+    /// Set when Phase 1 rendered playable Continue Watching / Next Up rows but
+    /// `/UserViews` failed, so Home reloads Phase 2 as soon as `app.libraries`
+    /// recovers on a subsequent `MainTabView` retry.
+    private(set) var needsSecondaryLoad = false
     /// Everything after the first rows: genres, collections, because you
     /// watched… (each loads as it comes into view).
     let shelves = LazyShelves()
+    private struct LoadRequest {
+        var session: UserSession
+        var usage: [String: Double]
+        var hidden: Set<String>
+        var continueWatching: ContinueWatchingFilter
+        var playedNow: [String: Bool]
+        var clearedResume: Set<String>
+        var collections: BaseItem?
+        var knownViews: [BaseItem]
+        var catalog: SearchCatalog?
+        var loadViews: (() async throws -> [BaseItem])?
+        var onFailover: (() async -> Bool)?
+        var retriedAfterLocalPermission: Bool = false
+    }
+
     @ObservationIgnored private var isLoading = false
-    @ObservationIgnored private var reloadPending = false
+    @ObservationIgnored private var pendingLoad: LoadRequest?
     @ObservationIgnored private var latestPlayedNow: [String: Bool] = [:]
     @ObservationIgnored private var latestClearedResume: Set<String> = []
     @ObservationIgnored private var latestContinueWatching: ContinueWatchingFilter = .init()
@@ -92,20 +111,25 @@ final class HomeModel {
     func load(_ session: UserSession, usage: [String: Double] = [:], hidden: Set<String> = [], continueWatching: ContinueWatchingFilter = .init(),
               playedNow: [String: Bool] = [:], clearedResume: Set<String> = [],
               collections: BaseItem? = nil, knownViews: [BaseItem] = [], catalog: SearchCatalog? = nil,
+              loadViews: (() async throws -> [BaseItem])? = nil,
               onFailover: (() async -> Bool)? = nil) async {
+        let request = LoadRequest(
+            session: session, usage: usage, hidden: hidden, continueWatching: continueWatching,
+            playedNow: playedNow, clearedResume: clearedResume, collections: collections,
+            knownViews: knownViews, catalog: catalog, loadViews: loadViews, onFailover: onFailover
+        )
         if isLoading {
-            reloadPending = true
+            pendingLoad = request
             return
         }
         isLoading = true
         defer { isLoading = false }
-        repeat {
-            reloadPending = false
-            await performLoad(session, usage: usage, hidden: hidden, continueWatching: continueWatching,
-                              playedNow: playedNow, clearedResume: clearedResume,
-                              collections: collections, knownViews: knownViews, catalog: catalog,
-                              onFailover: onFailover)
-        } while reloadPending
+        var current: LoadRequest? = request
+        while let req = current, !Task.isCancelled {
+            pendingLoad = nil
+            await performLoad(req)
+            current = pendingLoad
+        }
     }
 
     /// Reconciles Continue Watching and Next Up synchronously (0 ms) after
@@ -134,12 +158,19 @@ final class HomeModel {
         if updated != sections { sections = updated }
     }
 
-    private func performLoad(_ session: UserSession, usage: [String: Double], hidden: Set<String>,
-                             continueWatching: ContinueWatchingFilter,
-                             playedNow: [String: Bool], clearedResume: Set<String>,
-                             collections: BaseItem?,
-                             knownViews: [BaseItem], catalog: SearchCatalog?,
-                             onFailover: (() async -> Bool)?) async {
+    private func performLoad(_ req: LoadRequest) async {
+        let session = req.session
+        let usage = req.usage
+        let hidden = req.hidden
+        let continueWatching = req.continueWatching
+        let playedNow = req.playedNow
+        let clearedResume = req.clearedResume
+        let collections = req.collections
+        let knownViews = req.knownViews
+        let catalog = req.catalog
+        let loadViews = req.loadViews
+        let onFailover = req.onFailover
+
         latestPlayedNow = playedNow
         latestClearedResume = clearedResume
         latestContinueWatching = continueWatching
@@ -152,59 +183,146 @@ final class HomeModel {
             LaunchClock.markFirstContent()
         }
         await shelves.restore()
-        do {
-            // Phase 1 (critical path — 1 RTT): Continue Watching, Next Up, and
-            // library views (reused when already loaded by RootView). Paint
-            // immediately without waiting for Arrivals or Playlists.
-            let client = session.client
-            let (actNow, allViews) = try await Perf.measure("home.load", .homeLoad) {
-                async let resume = client.resumeItems(limit: 24)
-                async let nextUp = client.nextUp(limit: 24)
-                async let viewsTask: [BaseItem] = knownViews.isEmpty ? (try await client.userViews().items) : knownViews
 
-                let views = try await viewsTask
+        // When on a local LAN address with a remote alternate available, fail
+        // fast (3 s instead of 15 s) so away-from-home blackholed LAN packets
+        // fail over to the remote URL within seconds.
+        let phase1Timeout: TimeInterval? = (session.server.url.isOnLocalNetwork && session.server.allURLs.count > 1) ? 3.0 : nil
+        let client = session.client
+
+        // Start `/UserViews` concurrently ONLY when `knownViews` is empty,
+        // without blocking Phase 1 (`Continue Watching` & `Next Up`) on it.
+        // On busy SQLite-backed Jellyfin servers `/UserViews` can take >15 s
+        // while `resume` and `nextUp` return in ~150 ms.
+        let viewsTask: Task<Result<[BaseItem], any Error>, Never>? = knownViews.isEmpty ? Task {
+            do {
+                if let loadViews { return .success(try await loadViews()) }
+                return .success(try await client.userViews(timeout: phase1Timeout ?? 30.0).items)
+            } catch {
+                return .failure(error)
+            }
+        } : nil
+        defer { viewsTask?.cancel() }
+
+        do {
+            // Phase 1 (critical path — 1 RTT): Continue Watching & Next Up ONLY.
+            // Never wait on `/UserViews` before rendering playable Home content,
+            // and never swallow errors with `try?` so 401 or transport failures
+            // always trigger failover or recovery UI.
+            let actNow: [BrowseSection] = try await Perf.measure("home.load", .homeLoad) {
+                async let resumeResult: Result<[BaseItem], any Error> = {
+                    do { return .success(try await client.resumeItems(limit: 24, timeout: phase1Timeout).items) }
+                    catch { return .failure(error) }
+                }()
+                async let nextUpResult: Result<[BaseItem], any Error> = {
+                    do { return .success(try await client.nextUp(limit: 24, timeout: phase1Timeout).items) }
+                    catch { return .failure(error) }
+                }()
+
+                let rRes = await resumeResult
+                let nRes = await nextUpResult
+
+                if Task.isCancelled { throw CancellationError() }
+                for res in [rRes, nRes] {
+                    if case .failure(let err) = res {
+                        if err is CancellationError { throw CancellationError() }
+                        if case .unauthorized = err as? JellyfinError { throw err }
+                    }
+                }
+                // Both Phase 1 endpoints failed: surface the transport error
+                // immediately so `catch` fails over or shows recovery UI.
+                if case .failure(let firstError) = rRes,
+                   case .failure = nRes {
+                    throw firstError
+                }
+
                 var rows: [BrowseSection] = []
-                let resumeItems = continueWatching.apply((try? await resume.items) ?? []).filter {
+                let resumeRaw = (try? rRes.get()) ?? []
+                let resumeItems = continueWatching.apply(resumeRaw).filter {
                     !(playedNow[$0.id] ?? $0.isPlayed) && !clearedResume.contains($0.id)
                 }
                 if !resumeItems.isEmpty {
                     rows.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .poster, total: resumeItems.count))
                 }
-                let nextItems = ((try? await nextUp.items) ?? []).filter { !(playedNow[$0.id] ?? $0.isPlayed) }
+                let nextRaw = (try? nRes.get()) ?? []
+                let nextItems = nextRaw.filter { !(playedNow[$0.id] ?? $0.isPlayed) }
                 if !nextItems.isEmpty {
                     rows.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count))
                 }
-                return (rows, views)
+                return rows
             }
+            guard !Task.isCancelled else { return }
             if !actNow.isEmpty {
                 BlurHashCache.shared.prewarm(actNow.flatMap(\.items))
                 LaunchClock.markFirstContent()
             }
-            // Always reconcile Phase 1 rows (even when Continue Watching / Next Up
-            // just became empty) while keeping already-cached Discover sections in place.
+            // Render Phase 1 immediately (even while `/UserViews` is still in flight),
+            // preserving any cached Discover rows below Continue Watching / Next Up.
             let merged = actNow + sections.filter { !$0.isActNow }
             if merged != sections { sections = merged }
             applyLocalOverrides(playedNow: latestPlayedNow, clearedResume: latestClearedResume, continueWatching: latestContinueWatching)
             unreachable = nil
+
+            // Resolve library views for Phase 2 (Arrivals, Playlists, Discover).
+            let allViews: [BaseItem]
+            if !knownViews.isEmpty {
+                allViews = knownViews
+            } else if let viewsTask {
+                switch await viewsTask.value {
+                case .success(let views):
+                    allViews = views
+                case .failure(let err):
+                    if err is CancellationError || Task.isCancelled { throw CancellationError() }
+                    if case .unauthorized = err as? JellyfinError { throw err }
+                    // Phase 1 already rendered playable Home content (or cache is
+                    // on screen): keep Home usable instead of replacing it with
+                    // an error wall just because `/UserViews` was slow/timed out.
+                    if !sections.isEmpty {
+                        needsSecondaryLoad = true
+                        loadedOnce = true
+                        return
+                    }
+                    throw err
+                }
+            } else {
+                allViews = []
+            }
+            guard !Task.isCancelled else { return }
+            needsSecondaryLoad = false
 
             // Phase 2 (background — never throttles visible posters): Arrivals,
             // Playlists, Top Shelf, and Discover shelves.
             let secondary = await MetadataTraffic.asBackground {
                 await Self.fetchSecondary(client, views: allViews, usage: usage, hidden: hidden)
             }
+            guard !Task.isCancelled else { return }
             let fresh = actNow + secondary
             BlurHashCache.shared.prewarm(secondary.flatMap(\.items))
-            if fresh != sections { sections = fresh }
-            applyLocalOverrides(playedNow: latestPlayedNow, clearedResume: latestClearedResume, continueWatching: latestContinueWatching)
+            if !fresh.isEmpty || sections.isEmpty || allViews.isEmpty {
+                if fresh != sections { sections = fresh }
+                applyLocalOverrides(playedNow: latestPlayedNow, clearedResume: latestClearedResume, continueWatching: latestContinueWatching)
+                if !fresh.isEmpty {
+                    await ContentCache.shared.store(fresh, for: key)
+                }
+            }
             LaunchClock.markFirstContent()
-            TopShelfWriter.update(fresh, client: client, usage: usage, views: allViews)
-            await ContentCache.shared.store(fresh, for: key)
+            loadedOnce = true
+            if !sections.isEmpty || allViews.isEmpty {
+                TopShelfWriter.update(sections, client: client, usage: usage, views: allViews)
+            }
             let libraries = allViews.filter { ($0.collectionType == "movies" || $0.collectionType == "tvshows") && !hidden.contains($0.id) }
-            shelves.replace(await Shelves.home(libraries: libraries, collections: collections, client: client, catalog: catalog))
+            let nextShelves = await Shelves.home(libraries: libraries, collections: collections, client: client, catalog: catalog)
+            guard !Task.isCancelled else { return }
+            shelves.replace(nextShelves)
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             if case .unauthorized = error as? JellyfinError {
                 sections = []
+                shelves.replace([])
                 unreachable = .unauthorized
+                loadedOnce = true
                 return
             }
             if case .transport = error as? JellyfinError,
@@ -214,16 +332,34 @@ final class HomeModel {
                 return
             }
             if sections.isEmpty {
+                shelves.replace([])
                 let host = session.server.url.host() ?? session.server.url.absoluteString
+                #if !os(tvOS)
                 if case .transport = error as? JellyfinError, LocalNetworkAccess.isLocal(session.server.url) {
                     let permission = await LocalNetworkAccess.checkPermission()
+                    guard !Task.isCancelled else { return }
+                    if permission == .granted, !req.retriedAfterLocalPermission {
+                        // User may have just tapped Allow on the macOS/iOS Local
+                        // Network prompt during the 1.2 s probe; retry once immediately.
+                        var retry = req
+                        retry.retriedAfterLocalPermission = true
+                        await performLoad(retry)
+                        return
+                    }
                     unreachable = permission == .denied ? .localNetworkDenied : .localServerUnreachable(host: host)
                 } else {
                     unreachable = .serverUnreachable(host: host, detail: error.localizedDescription)
                 }
+                #else
+                if case .transport = error as? JellyfinError, LocalNetworkAccess.isLocal(session.server.url) {
+                    unreachable = .localServerUnreachable(host: host)
+                } else {
+                    unreachable = .serverUnreachable(host: host, detail: error.localizedDescription)
+                }
+                #endif
             }
+            loadedOnce = true
         }
-        loadedOnce = true
     }
 
     /// Secondary Home sections (New Episodes, New Shows, New Movies, Playlists),
@@ -295,15 +431,29 @@ final class HomeModel {
     /// All home rows in parallel: total latency ≈ the slowest single request.
     nonisolated static func fetch(_ client: JellyfinClient, usage: [String: Double] = [:], hidden: Set<String> = [],
                                   continueWatching: ContinueWatchingFilter = .init()) async throws -> [BrowseSection] {
-        async let resume = client.resumeItems(limit: 24)
-        async let nextUp = client.nextUp(limit: 24)
+        async let resumeRes: Result<[BaseItem], any Error> = {
+            do { return .success(try await client.resumeItems(limit: 24).items) }
+            catch { return .failure(error) }
+        }()
+        async let nextUpRes: Result<[BaseItem], any Error> = {
+            do { return .success(try await client.nextUp(limit: 24).items) }
+            catch { return .failure(error) }
+        }()
         let views = try await client.userViews().items
         async let secondary = fetchSecondary(client, views: views, usage: usage, hidden: hidden)
 
+        let r = await resumeRes
+        let n = await nextUpRes
+        for res in [r, n] {
+            if case .failure(let err) = res {
+                if err is CancellationError { throw CancellationError() }
+                if case .unauthorized = err as? JellyfinError { throw err }
+            }
+        }
         var sections: [BrowseSection] = []
-        let resumeItems = continueWatching.apply((try? await resume.items) ?? [])
+        let resumeItems = continueWatching.apply((try? r.get()) ?? [])
         if !resumeItems.isEmpty { sections.append(BrowseSection(id: "resume", title: "Continue Watching", items: resumeItems, style: .poster, total: resumeItems.count)) }
-        let nextItems = (try? await nextUp.items) ?? []
+        let nextItems = (try? n.get()) ?? []
         if !nextItems.isEmpty { sections.append(BrowseSection(id: "nextup", title: "Next Up", items: nextItems, style: .poster, total: nextItems.count)) }
         sections += await secondary
         return sections
@@ -438,6 +588,16 @@ struct HomeView: View {
         }
         // Something marked watched or changed on the server: sync fresh rows.
         .onChange(of: app.contentChanges) { _, _ in Task { await reload() } }
+        // Keep `app.homeNeedsRecovery` in sync immediately when Phase 1 clears
+        // `unreachable` (don't wait for slow Phase 2 / Shelves to finish).
+        .onChange(of: model.unreachable) { _, now in app.homeNeedsRecovery = now != nil }
+        // If `MainTabView.loadLibraries()` recovers (e.g. after macOS/iOS Local
+        // Network permission is granted, or after a slow `/UserViews` retry
+        // succeeds following Phase 1), reload Home immediately so Discover &
+        // Arrivals populate.
+        .onChange(of: app.libraries.isEmpty) { wasEmpty, isEmpty in
+            if wasEmpty && !isEmpty && (model.unreachable != nil || model.needsSecondaryLoad) { Task { await reload() } }
+        }
         .claimsLaunchFocus($firstFocused, ready: !model.sections.isEmpty, key: "home")
         .alert("Add Server Address", isPresented: $addingAddress) {
             TextField("https://jellyfin.example.com", text: $addressInput)
@@ -471,14 +631,21 @@ struct HomeView: View {
         }
     }
 
+    private func retryFromUser() {
+        if app.libraries.isEmpty { app.contentChanged() }
+        Task { await reload() }
+    }
+
     private func reload() async {
         guard let session = app.session else { return }
         await model.load(session, usage: app.libraryUsage.scores, hidden: app.settings.hiddenLibraries,
                          continueWatching: app.continueWatchingFilter, playedNow: app.playedNow, clearedResume: app.clearedResume,
-                         collections: app.collectionLibraries.first, knownViews: app.libraries, catalog: app.searchIndex.snapshot) {
+                         collections: app.collectionLibraries.first, knownViews: app.libraries, catalog: app.searchIndex.snapshot,
+                         loadViews: { [app] in try await app.fetchUserViews(for: session) }) {
             if case .switched = await app.resolveServerAddress() { return true }
             return false
         }
+        app.homeNeedsRecovery = model.unreachable != nil
     }
 
     private func near(_ id: String) {
@@ -509,7 +676,7 @@ struct HomeView: View {
                 if let url = LocalNetworkAccess.settingsURL { Pill("Open Settings", systemImage: "gear", prominent: true, alwaysShowsTitle: true) { openURL(url) } }
                 Pill("Add Remote Address", systemImage: "globe", alwaysShowsTitle: true) { addressInput = ""; addingAddress = true }
                     .accessibilityIdentifier("home.addAddress")
-                Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await reload() } }
+                Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { retryFromUser() }
                 if hasDownloads {
                     Pill("Downloads", systemImage: "arrow.down.circle", alwaysShowsTitle: true) { navigate(.downloads) }
                         .accessibilityIdentifier("home.downloads")
@@ -520,7 +687,7 @@ struct HomeView: View {
                        message: "Couldn’t reach \(serverName) at \(host). If you’re away from home, add its remote address — \(Brand.displayName) will switch between home and remote automatically.") {
                 Pill("Add Remote Address", systemImage: "globe", prominent: true, alwaysShowsTitle: true) { addressInput = ""; addingAddress = true }
                     .accessibilityIdentifier("home.addAddress")
-                Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { Task { await reload() } }
+                Pill("Try Again", systemImage: "arrow.clockwise", alwaysShowsTitle: true) { retryFromUser() }
                 if hasDownloads {
                     Pill("Downloads", systemImage: "arrow.down.circle", alwaysShowsTitle: true) { navigate(.downloads) }
                         .accessibilityIdentifier("home.downloads")
@@ -532,7 +699,7 @@ struct HomeView: View {
         case .serverUnreachable(let host, let detail):
             EmptyState("Can’t Reach Your Server", symbol: "wifi.exclamationmark",
                        message: "Couldn’t reach \(serverName) at \(host). \(detail)") {
-                Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) { Task { await reload() } }
+                Pill("Try Again", systemImage: "arrow.clockwise", prominent: true, alwaysShowsTitle: true) { retryFromUser() }
                 Pill("Change Address", systemImage: "globe", alwaysShowsTitle: true) { addressInput = ""; addingAddress = true }
                     .accessibilityIdentifier("home.addAddress")
                 if hasDownloads {
@@ -595,11 +762,12 @@ extension HomeView {
 /// tab bar, and one claiming focus pulled it out of the tabs (and never
 /// yank focus back after the user has moved). Retries because the card may
 /// not be in the focus tree on the first frame after data arrives.
-private struct LaunchFocusClaim: ViewModifier {
+struct LaunchFocusClaim: ViewModifier {
     let binding: FocusState<Bool>.Binding
     let ready: Bool
     let key: String
     @MainActor static var claimed = false
+    @MainActor static func reset() { claimed = false }
 
     func body(content: Content) -> some View {
         content

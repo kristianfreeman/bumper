@@ -46,6 +46,7 @@ extension OnScreen {
         }
 
         @Test func lanUnreachableSingleAddressShowsActionableAddRemoteRecovery() async throws {
+            await ContentCache.shared.removeScope("mock-server:\(MockJellyfinProtocol.userId)")
             await ContentCache.shared.removeAll()
             var deviceId = ""
             defer {

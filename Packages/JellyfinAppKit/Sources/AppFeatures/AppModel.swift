@@ -334,6 +334,10 @@ final class AppModel {
     @ObservationIgnored var audiobooks: [String: Audiobook] = [:]
     /// Box-set libraries, shown as a Collections row on Movies (no tab).
     @ObservationIgnored var collectionLibraries: [BaseItem] = []
+    /// True while Home is showing an unreachable/error state so foreground
+    /// return (e.g. granting macOS/iOS Local Network permission) bypasses the
+    /// 8-second debounce and reloads immediately.
+    @ObservationIgnored var homeNeedsRecovery = false
     /// Every library and where it is in the app (Settings → Libraries).
     var libraryPlan: SidebarPlan?
     /// How many things each library holds (films, shows, audiobooks…), by id.
@@ -470,6 +474,11 @@ final class AppModel {
         session = initialSession
         if !options.mock, session != nil {
             Task { await self.checkCloudSignIn() }
+            if (session?.server.allURLs.count ?? 0) > 1 {
+                // Proactively race LAN vs remote at launch so away-from-home
+                // launches don't sit on a 15 s dead-LAN timeout before failing over.
+                Task { _ = await self.resolveServerAddress() }
+            }
             startNetworkMonitor()
         }
         if Platform.isMac && !options.mock { LocalNetworkAccess.ask() }        // the Mac only asks when the app goes looking
@@ -495,7 +504,6 @@ final class AppModel {
         if let ms = options.simulateModeSwitchMs { DisplayModeManager.simulatedSwitch = .milliseconds(ms) }
         if let s = options.sleepAfterSeconds { sleepTimer.set(seconds: s) }
         if let ms = options.mediaLatencyMs { MockMedia.latency.withLock { $0 = .milliseconds(ms) } }
-        if let session { reportCapabilities(session) }
         if options.libraryMatrix, let client = session?.client { Task { await LibraryMatrix.pick(client: client) } }
         if options.sweep, let client = session?.client { Task { await PlaybackSweep.run(app: self, client: client) } }
         if let id = options.autoplay {
@@ -646,9 +654,34 @@ final class AppModel {
     }
 
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSessionKey: (id: String, url: URL)?
 
     private func sessionChanged() {
+        let nextKey = session.map { ($0.id, $0.server.url) }
+        let identityChanged = lastSessionKey?.id != nextKey?.0 || lastSessionKey?.url != nextKey?.1
+        lastSessionKey = nextKey
+
+        // Metadata-only rebuilds (e.g. learning a server's LAN alternate URL or
+        // refreshing the user's profile avatar tag while keeping the exact same
+        // account id and active server URL) must NOT wipe `libraries`,
+        // `libraryPlan`, or restart queue/event streams because MainTabView is
+        // not recreated when `(session.id, session.server.url)` is unchanged.
+        guard identityChanged else { return }
+
         sessionTask?.cancel()
+        foregroundRefreshTask?.cancel()
+        foregroundRefreshTask = nil
+        resolveTask?.cancel()
+        resolveTask = nil
+        resolveTaskId = nil
+        userViewsTask?.cancel()
+        userViewsTask = nil
+        userViewsTaskId = nil
+        userViewsTaskKey = nil
+        userViewsCache = nil
+        pendingNetworkChange = false
+        LaunchFocusClaim.reset()
+        homeNeedsRecovery = false
         DetailPrefetcher.shared.clear()
         playedNow.removeAll()
         favoriteNow.removeAll()
@@ -660,6 +693,9 @@ final class AppModel {
         collectionLibraries = []
 
         let accountId = session?.id
+        // Synchronous atomic scope switch so immediate ContentCache reads from
+        // MainTabView / HomeView never race an unstructured actor hop.
+        ContentCache.shared.setScopeSync(accountId)
         settings.attach(account: accountId)
         if let sync = settings.sync {
             sync.attach(account: accountId)
@@ -679,8 +715,6 @@ final class AppModel {
             removedFromContinueWatching = [:]
             sessionTask = Task {
                 guard !Task.isCancelled else { return }
-                await ContentCache.shared.setScope(nil)
-                guard !Task.isCancelled else { return }
                 await searchIndex.clear()
             }
             return
@@ -692,8 +726,6 @@ final class AppModel {
         let downloaded = downloadedSearchItems()
         let id = session.id
         sessionTask = Task {
-            guard !Task.isCancelled else { return }
-            await ContentCache.shared.setScope(id)
             guard !Task.isCancelled else { return }
             await searchIndex.attach(accountId: id, downloads: downloaded)
         }
@@ -835,8 +867,13 @@ final class AppModel {
         }
         TraceFile.write("accounts", "iCloud sign-ins: \(list.count)")
         if accounts.signedOutElsewhere(list) { signOutHere(reason: "signed out on another device"); return }
-        await accounts.shareActive(list)
+        let learnedNewAddresses = await accounts.shareActive(list)
         if let error = await cloud.lastError { TraceFile.write("accounts", "sharing the sign-in failed: \(error)") }
+        if learnedNewAddresses {
+            // Another device added a remote/local URL to iCloud: immediately
+            // probe and switch if our current URL is unreachable.
+            _ = await resolveServerAddress()
+        }
     }
 
     /// Signed out on another device: here too.
@@ -859,7 +896,50 @@ final class AppModel {
 
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var lastPathFingerprint: String?
-    @ObservationIgnored private var resolvingAddress = false
+    @ObservationIgnored private var pendingNetworkChange = false
+    @ObservationIgnored private var foregroundRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var resolveTask: Task<ServerResolution, Never>?
+    @ObservationIgnored private var resolveTaskId: UUID?
+    @ObservationIgnored private var userViewsTask: Task<[BaseItem], any Error>?
+    @ObservationIgnored private var userViewsTaskId: UUID?
+    @ObservationIgnored private var userViewsTaskKey: (id: String, url: URL)?
+    @ObservationIgnored private var userViewsCache: (key: (id: String, url: URL), views: [BaseItem], fetchedAt: ContinuousClock.Instant)?
+
+    /// Single-flight `/UserViews` fetch with a short 15 s in-memory TTL shared
+    /// across `MainTabView` and `HomeView` so launch and recovery never fire
+    /// duplicate `/UserViews` queries (neither overlapping nor sequential).
+    /// Always keeps a 30 s timeout by default so a busy SQLite-backed LAN or
+    /// remote Jellyfin server finishes cleanly instead of failing at 4–15 s.
+    func fetchUserViews(for session: UserSession, timeout: TimeInterval = 30.0, force: Bool = false) async throws -> [BaseItem] {
+        let key = (session.id, session.server.url)
+        if !force, let cached = userViewsCache, cached.key == key,
+           ContinuousClock.now - cached.fetchedAt < .seconds(15) {
+            return cached.views
+        }
+        if let existing = userViewsTask, let existingKey = userViewsTaskKey, existingKey == key {
+            return try await existing.value
+        }
+        let client = session.client
+        let taskId = UUID()
+        let task = Task<[BaseItem], any Error> {
+            try await client.userViews(timeout: timeout).items
+        }
+        userViewsTask = task
+        userViewsTaskId = taskId
+        userViewsTaskKey = key
+        defer {
+            if userViewsTaskId == taskId {
+                userViewsTask = nil
+                userViewsTaskId = nil
+                userViewsTaskKey = nil
+            }
+        }
+        let views = try await task.value
+        if self.session?.id == session.id, self.session?.server.url == session.server.url {
+            userViewsCache = (key: key, views: views, fetchedAt: .now)
+        }
+        return views
+    }
 
     private func startNetworkMonitor() {
         guard pathMonitor == nil, !options.mock else { return }
@@ -869,8 +949,20 @@ final class AppModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let previous = self.lastPathFingerprint
+                guard previous != nil else {
+                    self.lastPathFingerprint = fingerprint
+                    return
+                }
+                guard previous != fingerprint else { return }
+                if self.isBackgrounded {
+                    // Remember the network changed while backgrounded so
+                    // returning to foreground always resolves reachability even
+                    // within the 8 s foreground debounce window.
+                    self.pendingNetworkChange = true
+                    return
+                }
                 self.lastPathFingerprint = fingerprint
-                guard previous != nil, previous != fingerprint, path.status == .satisfied, !self.isBackgrounded else { return }
+                guard path.status == .satisfied else { return }
                 guard let server = self.session?.server, server.allURLs.count > 1, self.playback == nil else { return }
                 _ = await self.resolveServerAddress()
             }
@@ -879,45 +971,68 @@ final class AppModel {
         pathMonitor = monitor
     }
 
+    /// Called on macOS when the Mac wakes from sleep (where `scenePhase` may
+    /// stay `.active` without firing a foreground transition).
+    func handleSystemWake() {
+        guard !options.mock, let server = session?.server, server.allURLs.count > 1, playback == nil else { return }
+        pendingNetworkChange = true
+        Task { _ = await self.resolveServerAddress() }
+    }
+
     /// Probes every known address for the active server (preferring LAN when
     /// reachable, failing over seamlessly to remote when away from home).
+    /// Coalesces concurrent callers onto the same in-flight probe so `HomeView`
+    /// never falls through to an error screen while failover is already running.
     @discardableResult
     func resolveServerAddress() async -> ServerResolution {
-        guard let session, !resolvingAddress else { return .keptCurrent }
+        if let existing = resolveTask { return await existing.value }
+        guard let session else { return .keptCurrent }
         let server = accounts.servers.first(where: { $0.id == session.server.id }) ?? session.server
         guard server.allURLs.count > 1 else { return .keptCurrent }
-        resolvingAddress = true
-        defer { resolvingAddress = false }
 
-        let info = accounts.clientInfo(forUser: session.account.userId)
-        let probeSession = accounts.makeProbeSession()
-        defer { probeSession.finishTasksAndInvalidate() }
-
-        let hit = await ServerReachability.pickReachable(for: server) { url in
-            let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
-            return try? await client.publicSystemInfo()
-        }
-        guard let hit else { return .unreachable }
-
-        // Learn Jellyfin's advertised LAN address automatically if we connected remotely.
-        if let localURL = ServerReachability.reportedLocalURL(from: hit.info) {
-            if let updated = accounts.mergeAddress(localURL, for: server.id, makeActive: false),
-               updated != session.server,
-               let rebuilt = accounts.restoreActiveSession(),
-               self.session?.id == session.id {
-                self.session = rebuilt
+        let taskId = UUID()
+        let task = Task<ServerResolution, Never> { @MainActor [weak self] in
+            guard let self else { return .keptCurrent }
+            defer {
+                if self.resolveTaskId == taskId {
+                    self.resolveTask = nil
+                    self.resolveTaskId = nil
+                }
             }
-        }
 
-        if hit.url != server.url {
-            TraceFile.write("network", "switched \(server.name) from \(server.url.host() ?? "?") to \(hit.url.host() ?? "?")")
-            if let updated = accounts.setActiveURL(hit.url, for: server.id), self.session?.id == session.id {
-                self.session = updated
-                contentChanges += 1
-                return .switched(hit.url)
+            let info = self.accounts.clientInfo(forUser: session.account.userId)
+            let probeSession = self.accounts.makeProbeSession()
+            defer { probeSession.finishTasksAndInvalidate() }
+
+            let hit = await ServerReachability.pickReachable(for: server) { url in
+                let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
+                return try? await client.publicSystemInfo(timeout: 3.0)
             }
+            guard let hit else { return .unreachable }
+
+            // Learn Jellyfin's advertised LAN address automatically if we connected remotely.
+            if let localURL = ServerReachability.reportedLocalURL(from: hit.info) {
+                if let updated = self.accounts.mergeAddress(localURL, for: server.id, makeActive: false),
+                   updated != session.server,
+                   let rebuilt = self.accounts.restoreActiveSession(),
+                   self.session?.id == session.id {
+                    self.session = rebuilt
+                }
+            }
+
+            if hit.url != server.url {
+                TraceFile.write("network", "switched \(server.name) from \(server.url.host() ?? "?") to \(hit.url.host() ?? "?")")
+                if let updated = self.accounts.setActiveURL(hit.url, for: server.id), self.session?.id == session.id {
+                    self.session = updated
+                    self.contentChanges += 1
+                    return .switched(hit.url)
+                }
+            }
+            return .keptCurrent
         }
-        return .keptCurrent
+        resolveTaskId = taskId
+        resolveTask = task
+        return await task.value
     }
 
     enum ServerAddressError: LocalizedError {
@@ -1034,12 +1149,13 @@ final class AppModel {
 
     func signOut() {
         guard let session else { return }
-        suppressedCloudKeys.insert(session.id)
+        let signedOutId = session.id
+        suppressedCloudKeys.insert(signedOutId)
         let client = session.client
         Task { try? await client.logout() }
         accounts.signOut(session.account.id)
         self.session = nil
-        Task { await ContentCache.shared.removeAll(); await searchIndex.clear() }
+        Task { await ContentCache.shared.removeScope(signedOutId); await searchIndex.clear() }
     }
 
     /// Cycles to the next saved account (the profile menu's Switch User).
@@ -1051,6 +1167,9 @@ final class AppModel {
 
     func switchAccount(_ id: String) {
         session = accounts.switchTo(id)
+        if !options.mock, (session?.server.allURLs.count ?? 0) > 1 {
+            Task { _ = await self.resolveServerAddress() }
+        }
     }
 
     /// The setting, or forced on for this launch only (-perfHUD/-benchmark;
@@ -1286,6 +1405,8 @@ final class AppModel {
     /// stay untouched and continue playing via the `audio` background mode.
     func enterBackground() {
         isBackgrounded = true
+        foregroundRefreshTask?.cancel()
+        foregroundRefreshTask = nil
         releasePrepared()
         ThemeMusic.shared.stop()
         player?.pauseForBackground()
@@ -1296,29 +1417,53 @@ final class AppModel {
 
     func refreshFromOtherDevices() {
         // Skip duplicate launches (`.inactive → .active` right at start) and
-        // rapid app-switcher bounces so Home doesn't fire a second full reload.
-        guard ContinuousClock.now - lastForegroundRefresh >= .seconds(8) else { return }
+        // rapid app-switcher bounces so Home doesn't fire a second full reload,
+        // EXCEPT when Home is currently unreachable or the network path changed
+        // while backgrounded.
+        let forceResolve = homeNeedsRecovery || pendingNetworkChange
+        guard forceResolve || ContinuousClock.now - lastForegroundRefresh >= .seconds(8) else { return }
         lastForegroundRefresh = .now
-        // Back in the app (the TV keeps it for days): the pages load again,
-        // for anything added or watched elsewhere meanwhile.
-        contentChanges += 1
+        pendingNetworkChange = false
         if !options.mock {
-            if session == nil {
+            guard let activeSession = session else {
                 startCloudSignIn()
-            } else {
-                Task {
-                    await checkCloudSignIn()
-                    if (self.session?.server.allURLs.count ?? 0) > 1 {
-                        _ = await self.resolveServerAddress()
+                return
+            }
+            foregroundRefreshTask?.cancel()
+            foregroundRefreshTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                async let cloudCheck: Void = self.checkCloudSignIn()
+                let resolution = await self.resolveServerAddress()
+                await cloudCheck
+                guard !Task.isCancelled, let current = self.session, current.id == activeSession.id else { return }
+                if case .switched = resolution {
+                    // `resolveServerAddress` already updated `session` and bumped `contentChanges`.
+                } else {
+                    self.contentChanges += 1
+                }
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await self.queueSync?.pull() }
+                    group.addTask { await self.syncContinueWatching() }
+                    if let outbox = self.outbox {
+                        let client = current.client
+                        group.addTask { await outbox.deliver(with: client) }
+                    }
+                    group.addTask { await self.refreshProfile() }
+                    group.addTask {
+                        try? await Task.sleep(for: .seconds(6))
+                        guard !Task.isCancelled else { return }
+                        await self.refreshSearchIndex()
                     }
                 }
             }
+        } else {
+            contentChanges += 1
+            Task { await queueSync?.pull() }
+            Task { await syncContinueWatching() }
+            if let outbox, let client = session?.client { Task { await outbox.deliver(with: client) } }
+            Task { await refreshProfile() }
+            Task { await refreshSearchIndex() }
         }
-        Task { await queueSync?.pull() }
-        Task { await syncContinueWatching() }
-        if let outbox, let client = session?.client { Task { await outbox.deliver(with: client) } }
-        Task { await refreshProfile() }
-        Task { await refreshSearchIndex() }
     }
 
     /// The account's name and picture as the server has them now (it was

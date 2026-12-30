@@ -33,6 +33,9 @@ public struct Keychain: Sendable {
         self.memory = memory
     }
 
+    /// True for test-only in-memory keychains.
+    public var isInMemory: Bool { memory != nil }
+
     /// A Keychain of its own that only lives in memory (tests).
     public static func inMemory() -> Keychain { Keychain(memory: Memory()) }
 

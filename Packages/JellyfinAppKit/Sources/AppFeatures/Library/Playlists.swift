@@ -9,7 +9,7 @@ import SwiftUI
 /// played through in its order.
 nonisolated enum Playlists {
     static func list(library: String, client: JellyfinClient) async throws -> [BaseItem] {
-        var q = ItemQuery(parentId: library, includeItemTypes: [.playlist], sortBy: ["SortName"], limit: 200)
+        var q = ItemQuery(parentId: library, includeItemTypes: [.playlist], sortBy: ["SortName"], limit: 60)
         q.fields = ItemField.card + [.childCount]
         q.enableTotalRecordCount = false
         return try await client.items(q).items.filter { $0.mediaType != "Audio" }

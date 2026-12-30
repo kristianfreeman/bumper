@@ -16,10 +16,13 @@ public enum ServerReachability {
     /// otherwise returns the first responding remote address.
     public static func pickReachable(
         for server: ServerRecord,
-        localPreferenceWindow: Duration = .milliseconds(1200),
+        localPreferenceWindow: Duration = .milliseconds(800),
         probe: @escaping @Sendable (URL) async -> PublicSystemInfo?
     ) async -> Result? {
-        let candidates = server.allURLs
+        // Filter out stale loopback alternates (e.g. `127.0.0.1`/`localhost`
+        // learned behind a reverse proxy) whenever non-loopback addresses exist.
+        let nonLoopback = server.allURLs.filter { !$0.isLoopback }
+        let candidates = nonLoopback.isEmpty ? server.allURLs : nonLoopback
         guard !candidates.isEmpty else { return nil }
         if candidates.count == 1 {
             guard let info = await probe(candidates[0]), matches(info, serverId: server.id) else { return nil }
@@ -99,10 +102,12 @@ public enum ServerReachability {
         }
     }
 
-    /// Extracts a valid local URL reported by Jellyfin's `/System/Info/Public`
-    /// (`LocalAddress`), if present and on a local network.
+    /// Extracts a valid non-loopback LAN URL reported by Jellyfin's
+    /// `/System/Info/Public` (`LocalAddress`). Rejects `127.0.0.1` / `localhost`
+    /// emitted when Jellyfin sits behind a local reverse proxy or Cloudflare Tunnel.
     public static func reportedLocalURL(from info: PublicSystemInfo) -> URL? {
-        guard let raw = info.localAddress, let url = ServerRecord.normalizeAddress(raw), url.isOnLocalNetwork else { return nil }
+        guard let raw = info.localAddress, let url = ServerRecord.normalizeAddress(raw),
+              url.isOnLocalNetwork, !url.isLoopback else { return nil }
         return url
     }
 

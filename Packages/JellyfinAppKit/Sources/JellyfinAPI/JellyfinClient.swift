@@ -189,6 +189,7 @@ public final class JellyfinClient: Sendable {
                 try await session.data(for: urlRequest)
             }
         } catch let error as URLError {
+            if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
             Self.log.error("\(request.method.rawValue) \(request.path, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             throw JellyfinError.transport(error.localizedDescription)
         }

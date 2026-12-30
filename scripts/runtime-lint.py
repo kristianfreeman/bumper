@@ -32,6 +32,10 @@ The rules:
                        flashing loops (own the task on the model or outer container)
   cloud-signin-task    never invoke `signInFromCloud()` from a SwiftUI `.task`
                        modifier; call `AppModel.startCloudSignIn()` instead
+  home-error-swallow   never swallow `resumeItems` / `nextUp` errors with `try?`
+                       directly in HomeView Phase 1 when `knownViews` may skip
+                       `userViews()`, or convert `URLError.cancelled` into
+                       `JellyfinError.transport` in JellyfinClient
 
 One line can step outside a rule with its reason beside it:
     DispatchSemaphore(value: 0)   // runtime-lint: allow blocking-sync — why
@@ -203,6 +207,34 @@ def scan() -> list[tuple[str, int, str, str]]:
                             brace_stack.append("branch" if pos == last_open_pos else "other")
                         elif ch == "}" and brace_stack:
                             brace_stack.pop()
+    # Check HomeView & JellyfinClient for silent Home-load error swallowing:
+    # 1. `JellyfinClient.send` must rethrow `CancellationError` for `URLError(.cancelled)`.
+    client_path = ROOT / "Packages/JellyfinAppKit/Sources/JellyfinAPI/JellyfinClient.swift"
+    if client_path.exists():
+        code_lines = [strip_comments_and_strings(l) for l in client_path.read_text().splitlines()]
+        code_text = "\n".join(code_lines)
+        if re.search(r"\bcatch\s+(?:let\s+\w+\s+as|is)\s+URLError\b", code_text):
+            if not re.search(r"\.cancelled\b[^\n]*throw\s+CancellationError\s*\(", code_text):
+                breaches.append((
+                    "JellyfinAPI/JellyfinClient.swift",
+                    1,
+                    "home-error-swallow",
+                    "JellyfinClient.send catches URLError without rethrowing CancellationError for .cancelled",
+                ))
+
+    # 2. `HomeView.swift` Phase 1 must never swallow `resumeItems` / `nextUp` errors with bare `try?`
+    #    while `knownViews` can skip `client.userViews()`.
+    home_path = ROOT / "Packages/JellyfinAppKit/Sources/AppFeatures/Home/HomeView.swift"
+    if home_path.exists():
+        for idx, raw in enumerate(home_path.read_text().splitlines(), 1):
+            code = strip_comments_and_strings(raw)
+            if re.search(r"try\?\s+await\s+(?:(?:resume|nextUp)\.items|[^\n]*(?:resumeItems|nextUp)\s*\()", code):
+                breaches.append((
+                    "AppFeatures/Home/HomeView.swift",
+                    idx,
+                    "home-error-swallow",
+                    "Phase 1 HomeView swallows resume/nextUp errors with try?; capture Result so cached knownViews never hides network/401 failures",
+                ))
     return breaches
 
 

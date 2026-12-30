@@ -71,8 +71,8 @@ enum LocalNetworkAccess {
     }
 
     /// A server on this network (a .local name, a bare host name, a private
-    /// address): the kind Local Network access is for.
-    static func isLocal(_ url: URL) -> Bool { url.isOnLocalNetwork }
+    /// address): the kind Local Network access is for (excluding loopback).
+    static func isLocal(_ url: URL) -> Bool { url.isOnLocalNetwork && !url.isLoopback }
 
     /// Settings → Privacy & Security → Local Network (the Mac); this app's
     /// own page in Settings (iPhone, iPad).

@@ -3,12 +3,22 @@ import XCTest
 /// Pages open, and come back, on the iPhone.
 @MainActor
 final class PhoneNavigationTests: XCTestCase {
+    /// Cold launch on iPhone renders real Home content (not empty/unreachable).
+    func testHomeFeedRendersOnColdLaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-mock", "-reset"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["collection.resume"].exists(within: 10), "Home Continue Watching didn't load on iPhone")
+        XCTAssertFalse(app.staticTexts["Your Libraries Are Empty"].exists, "Home falsely showed empty libraries")
+        XCTAssertFalse(app.staticTexts["Can’t Reach Your Server"].exists, "Home falsely showed unreachable")
+    }
+
     /// Every View all on Home opens its page, and Back returns (one crashed).
     func testViewAllOpensAndComesBack() {
         let app = XCUIApplication()
         app.launchArguments = ["-mock", "-reset"]
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["home.pick.play"].exists(within: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["collection.resume"].exists(within: 10))
         for i in 0..<3 {
             let tiles = app.buttons.matching(identifier: "collection.viewAll")
             var tries = 0
@@ -29,7 +39,7 @@ final class PhoneNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-mock", "-reset"]
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["home.pick.play"].exists(within: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["collection.resume"].exists(within: 10))
         let tiles = app.buttons.matching(identifier: "collection.viewAll")
         var tries = 0
         while tiles.count < 2 || !tiles.element(boundBy: 1).isHittable, tries < 12 { app.swipeUp(); tries += 1 }

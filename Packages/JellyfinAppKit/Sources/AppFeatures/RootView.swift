@@ -5,6 +5,9 @@ import Foundation
 import Instrumentation
 import JellyfinAPI
 public import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// Public entry point used by the app target.
 public struct AppRoot: View {
@@ -149,6 +152,11 @@ struct RootView: View {
             if phase == .background { app.enterBackground() }
             if phase != .active { PerfRecorder.shared.writeSession() }
         }
+        #if os(macOS)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            app.handleSystemWake()
+        }
+        #endif
         .fullScreen(item: $app.playback) { request in
             PlayerView(request: request)
                 .environment(app)
@@ -225,6 +233,8 @@ struct MainTabView: View {
     #endif
 
     @State private var plan = SidebarPlan(views: [], maxTabs: MainTabView.libraryTabs, hasAudiobooks: { _ in false })
+    @State private var libraryRetryTask: Task<Void, Never>?
+    @State private var loadingLibraries = false
     /// Books libraries found to hold audiobooks (nil: not asked yet).
     @State private var audiobookLibraries: Set<String>?
     @State private var selection = "home"
@@ -234,13 +244,21 @@ struct MainTabView: View {
     #endif
     #if os(macOS)
     /// The Mac: each place's pushed pages, and the places built so far.
+    /// Pre-seed `"home"` so HomeView mounts on render 1 without an empty flash.
     @State private var paths: [String: [Route]] = [:]
-    @State private var visited: Set<String> = []
+    @State private var visited: Set<String> = ["home"]
     #endif
 
     init(session: UserSession, initialTab: String? = nil) {
         self.session = session
-        _selection = State(initialValue: initialTab ?? "home")
+        let tab = initialTab ?? "home"
+        _selection = State(initialValue: tab)
+        var initialPlan = SidebarPlan(views: [], maxTabs: MainTabView.libraryTabs, hasAudiobooks: { _ in false })
+        if Self.phone { initialPlan = initialPlan.foldedForPhone() }
+        _plan = State(initialValue: initialPlan)
+        #if os(macOS)
+        _visited = State(initialValue: [tab])
+        #endif
     }
 
     /// The places in the system's sidebar, the libraries grouped under
@@ -255,7 +273,9 @@ struct MainTabView: View {
         // tab bar and all, like the TV app's.
         RoutedStack(initial: app.launchRoute) { tabs.hidesNavigationBarEntirely() }
             .task { await loadLibraries() }
+            .onChange(of: app.contentChanges) { _, _ in retryLibrariesIfNeeded() }
             .onChange(of: app.settings.hiddenLibraries) { _, _ in reapply() }
+            .onDisappear { libraryRetryTask?.cancel(); libraryRetryTask = nil }
             .task(id: session.account.imageTag) { profileIcon = await ProfileIcon.make(session: session) }
             .task { await tabSwitchTest() }
         #else
@@ -264,6 +284,8 @@ struct MainTabView: View {
         tabs
             .castBar(cast)
             .task { await loadLibraries() }
+            .onChange(of: app.contentChanges) { _, _ in retryLibrariesIfNeeded() }
+            .onDisappear { libraryRetryTask?.cancel(); libraryRetryTask = nil }
             .task(id: session.account.imageTag) { profileIcon = await ProfileIcon.make(session: session, size: ProfileIcon.tabSize) }
             .onChange(of: app.settings.hiddenLibraries) { _, _ in reapply() }
             // iPhone Duo folded or opened: the tabs for its new width.
@@ -400,6 +422,8 @@ struct MainTabView: View {
             app.pendingTab = nil
         }
         .task { await loadLibraries() }
+        .onChange(of: app.contentChanges) { _, _ in retryLibrariesIfNeeded() }
+        .onDisappear { libraryRetryTask?.cancel(); libraryRetryTask = nil }
         .onChange(of: app.settings.hiddenLibraries) { _, _ in reapply() }
         .task { await tabSwitchTest() }
     }
@@ -499,17 +523,35 @@ struct MainTabView: View {
         #endif
     }
 
+    private func retryLibrariesIfNeeded() {
+        guard app.libraries.isEmpty, !loadingLibraries else { return }
+        libraryRetryTask?.cancel()
+        libraryRetryTask = Task { await loadLibraries() }
+    }
+
     private func loadLibraries() async {
+        guard !loadingLibraries else { return }
+        loadingLibraries = true
+        defer { loadingLibraries = false }
+
         let key = "views-\(session.id)"
-        if let cached = await ContentCache.shared.value([BaseItem].self, for: key) { apply(cached) { _ in true } }
-        // Retried: launch can be before the network's ready (the Mac's first
-        // run asks for local-network access), and the sidebar stayed bare.
-        var fresh: [BaseItem]?
-        for attempt in 0..<6 where fresh == nil && !Task.isCancelled {
-            if attempt > 0 { try? await Task.sleep(for: .seconds(1 << min(attempt, 4))) }
-            fresh = try? await session.client.userViews().items
+        if let cached = await ContentCache.shared.value([BaseItem].self, for: key) {
+            guard !Task.isCancelled, app.session?.id == session.id, app.session?.server.url == session.server.url else { return }
+            apply(cached) { _ in true }
         }
-        guard let fresh else { return }
+        // Single-flight through `app.fetchUserViews` so Home and MainTabView
+        // never fire duplicate `/UserViews` requests on launch. Retry gently
+        // (macOS/iOS Local Network prompt may still be waiting for approval).
+        var fresh: [BaseItem]?
+        for attempt in 0..<3 where fresh == nil && !Task.isCancelled {
+            if attempt > 0 {
+                try? await Task.sleep(for: .seconds(1 << min(attempt, 3)))
+                guard !Task.isCancelled else { return }
+            }
+            fresh = try? await app.fetchUserViews(for: session)
+        }
+        guard !Task.isCancelled, let fresh else { return }
+        guard app.session?.id == session.id, app.session?.server.url == session.server.url else { return }
         TraceFile.write("app", "libraries: " + fresh.map { "\($0.name ?? "?") [\($0.collectionType ?? "nil") \($0.id)]" }.joined(separator: " | "))
         // Books libraries without audiobooks (e-books) get no tab.
         let withAudiobooks: Set<String> = await MetadataTraffic.asBackground {
@@ -529,36 +571,62 @@ struct MainTabView: View {
                 return out
             }
         }
+        guard !Task.isCancelled, app.session?.id == session.id, app.session?.server.url == session.server.url else { return }
         audiobookLibraries = withAudiobooks
         apply(fresh) { withAudiobooks.contains($0.id) }
         await ContentCache.shared.store(fresh, for: key)
-        await countLibraries(fresh)
-        // Let Home finish painting and fetching visible posters before refreshing
-        // the on-device search index over a remote link.
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            await app.refreshSearchIndex()
+        // If Home failed earlier while waiting for the macOS/iOS Local Network
+        // prompt and our retry loop just reached the server, trigger Home reload
+        // AFTER `apply(fresh)` so `app.libraries` is already populated.
+        if app.homeNeedsRecovery { app.contentChanged() }
+        // Run deferred library counts & search indexing as structured child
+        // tasks so SwiftUI `.task` cancellation tears them down cleanly on
+        // account switch, sign-out, or URL failover.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                await countLibraries(fresh)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled else { return }
+                await app.refreshSearchIndex()
+            }
         }
     }
 
     /// What each library holds, for Settings → Libraries ("612 films").
+    /// Bounded to 2 concurrent queries so SQLite-backed servers stay responsive.
     private func countLibraries(_ views: [BaseItem]) async {
+        let targets = views.compactMap { view -> (String, [ItemKind])? in
+            guard let kinds = LibraryWords.countedKinds(view.collectionType) else { return nil }
+            return (view.id, kinds)
+        }
         let counts: [String: Int] = await MetadataTraffic.asBackground {
             var counts: [String: Int] = [:]
             await withTaskGroup(of: (String, Int?).self) { group in
-                for view in views {
-                    guard let kinds = LibraryWords.countedKinds(view.collectionType) else { continue }
+                var next = 0
+                func enqueue() {
+                    guard next < targets.count else { return }
+                    let (id, kinds) = targets[next]
+                    next += 1
                     group.addTask { [client = session.client] in
-                        var q = ItemQuery(parentId: view.id, includeItemTypes: kinds, limit: 0)
+                        var q = ItemQuery(parentId: id, includeItemTypes: kinds, limit: 0)
                         q.fields = []
                         q.imageTypes = []
-                        return (view.id, try? await client.items(q).totalRecordCount)
+                        return (id, try? await client.items(q, timeout: 20).totalRecordCount)
                     }
                 }
-                for await (id, n) in group { if let n { counts[id] = n } }
+                for _ in 0..<min(2, targets.count) { enqueue() }
+                for await (id, n) in group {
+                    if let n { counts[id] = n }
+                    enqueue()
+                }
             }
             return counts
         }
+        guard !Task.isCancelled, app.session?.id == session.id, app.session?.server.url == session.server.url else { return }
         app.libraryCounts = counts
     }
 
@@ -653,7 +721,13 @@ struct PlacePage: View, Equatable {
     let id: String
     let plan: SidebarPlan
 
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.plan == b.plan }
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        guard a.id == b.id else { return false }
+        // Fixed pages don't depend on the dynamic library sidebar plan; keep
+        // them stable so `loadLibraries()` updates never churn HomeView.
+        if a.id == "home" || a.id == "search" || a.id == "downloads" || a.id == "settings" { return true }
+        return a.plan == b.plan
+    }
 
     var body: some View {
         switch id {

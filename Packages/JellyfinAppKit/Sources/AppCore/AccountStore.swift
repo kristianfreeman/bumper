@@ -156,8 +156,14 @@ public final class AccountStore {
         if let data = defaults.data(forKey: Keys.servers), let s = try? decoder.decode([ServerRecord].self, from: data) { servers = s }
         if let raw = sharedServers?.get(Keys.sharedServers),
            let shared = try? decoder.decode([ServerRecord].self, from: Data(raw.utf8)) {
-            for s in shared where !servers.contains(where: { $0.id == s.id }) {
-                servers.append(s)
+            for s in shared {
+                if let idx = servers.firstIndex(where: { $0.id == s.id }) {
+                    // Merge any newly learned alternate URLs (e.g. remote URL added
+                    // under another Apple TV profile) without overriding local active URL.
+                    servers[idx] = servers[idx].merging(addresses: s.allURLs, active: servers[idx].url)
+                } else {
+                    servers.append(s)
+                }
             }
         }
         if let data = defaults.data(forKey: Keys.accounts), let a = try? decoder.decode([AccountRecord].self, from: data) { accounts = a }
@@ -209,7 +215,7 @@ public final class AccountStore {
 
     /// Short-timeout ephemeral URLSession inheriting any injected test
     /// `protocolClasses` for fast LAN/remote reachability probes.
-    public func makeProbeSession(timeout: TimeInterval = 3.5) -> URLSession {
+    public func makeProbeSession(timeout: TimeInterval = 3.0) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout + 1.5
@@ -324,15 +330,19 @@ public final class AccountStore {
     /// Signed in before iCloud sign-in existed: put it there for the others.
     /// Also merges any alternate addresses another device discovered for the
     /// same server (e.g. a remote HTTPS URL added on your Mac).
-    public func shareActive(_ list: [CloudSignIn]) async {
+    /// Returns `true` when new addresses were merged into the local server record.
+    @discardableResult
+    public func shareActive(_ list: [CloudSignIn]) async -> Bool {
         guard let cloud, let id = activeAccountId, let account = accounts.first(where: { $0.id == id }),
-              var server = servers.first(where: { $0.id == account.serverId }), let token = keychain.get(tokenKey(id)) else { return }
+              var server = servers.first(where: { $0.id == account.serverId }), let token = keychain.get(tokenKey(id)) else { return false }
+        var learnedNewAddresses = false
         if let remote = list.first(where: { $0.server.id == server.id && $0.account.userId == account.userId }) {
             markSeenInCloud(id)
             let merged = server.merging(addresses: remote.server.allURLs, active: server.url)
             if merged != server {
                 server = merged
                 upsert(server: merged)
+                learnedNewAddresses = true
             }
             let cloudMerged = remote.server.merging(addresses: server.allURLs, active: remote.server.url)
             if cloudMerged != remote.server {
@@ -341,6 +351,7 @@ public final class AccountStore {
         } else if await cloud.upsert(CloudSignIn(server: server, account: account, token: token)) {
             markSeenInCloud(id)
         }
+        return learnedNewAddresses
     }
 
     /// Only once it's really in iCloud: then its going means signed out elsewhere.
@@ -366,6 +377,12 @@ public final class AccountStore {
         defaults.removeObject(forKey: "cloud.seen.v2.\(accountId)")
         accounts.removeAll { $0.id == accountId }
         keychain.remove(tokenKey(accountId))
+        #if os(tvOS)
+        if sharedServers != nil, !keychain.isInMemory {
+            let legacy = Keychain(service: keychain.service, synchronizable: keychain.synchronizable, userIndependent: true)
+            legacy.remove(tokenKey(accountId))
+        }
+        #endif
         if activeAccountId == accountId { activeAccountId = nil }
         persist()
     }
@@ -385,8 +402,23 @@ public final class AccountStore {
     public func restoreActiveSession() -> UserSession? {
         guard let id = activeAccountId,
               let account = accounts.first(where: { $0.id == id }),
-              let server = servers.first(where: { $0.id == account.serverId }),
-              let token = keychain.get(tokenKey(id)) else { return nil }
+              let server = servers.first(where: { $0.id == account.serverId }) else { return nil }
+        #if os(tvOS)
+        var token = keychain.get(tokenKey(id))
+        // One-time upgrade migration from pre-0.8.0 tvOS builds where tokens
+        // lived in the user-independent Keychain before multi-user isolation.
+        if token == nil, sharedServers != nil, !keychain.isInMemory {
+            let legacy = Keychain(service: keychain.service, synchronizable: keychain.synchronizable, userIndependent: true)
+            if let migrated = legacy.get(tokenKey(id)) {
+                keychain.set(migrated, for: tokenKey(id))
+                legacy.remove(tokenKey(id))
+                token = migrated
+            }
+        }
+        #else
+        let token = keychain.get(tokenKey(id))
+        #endif
+        guard let token else { return nil }
         return session(for: account, token: token, server: server)
     }
 

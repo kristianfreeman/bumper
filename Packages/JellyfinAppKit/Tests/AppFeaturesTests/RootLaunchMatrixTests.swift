@@ -445,6 +445,336 @@ extension OnScreen {
             try await screen.wait(for: "onboarding.signIn")
             #expect(screen.app.accounts.servers.first(where: { $0.id == "mock-server" })?.url == MockJellyfinProtocol.remoteBaseURL)
         }
+
+        /// Reproduces the 0.9.2 warm-cache Home regression: when `views-<id>` is
+        /// already cached (every returning launch on tvOS/iOS/macOS) and the active
+        /// LAN URL is unreachable while a remote alternate works, Home MUST fail
+        /// over to remote and render real content — NEVER silently swallow errors
+        /// and display "Your Libraries Are Empty".
+        @Test func warmViewsCacheWithDeadLANFailsOverToRemoteAndRendersHome() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            // Pre-populate cached views AND cached home for the mock account as a returning launch has.
+            let accountId = "mock-server:\(MockJellyfinProtocol.userId)"
+            let cachedViews = [
+                BaseItem(id: MockCatalog.moviesViewId, name: "Movies", kind: .collectionFolder),
+                BaseItem(id: MockCatalog.showsViewId, name: "TV Shows", kind: .collectionFolder),
+            ]
+            await ContentCache.shared.setScope(accountId)
+            await ContentCache.shared.store(cachedViews, for: "views-\(accountId)")
+
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock {
+                        $0[deviceId] = { req in req.url?.host == MockJellyfinProtocol.host ? .offline : nil }
+                    }
+                    // Simulate MainTabView having hydrated `app.libraries` from disk cache before HomeView runs.
+                    app.libraries = cachedViews
+                    if let id = app.session?.server.id {
+                        app.accounts.mergeAddress(MockJellyfinProtocol.remoteBaseURL, for: id, makeActive: false)
+                    }
+                }()
+                RootView()
+            }
+
+            try await screen.waitUntil("failed over to remote with warm views cache") {
+                screen.app.session?.server.url == MockJellyfinProtocol.remoteBaseURL
+            }
+            try await screen.wait(for: "collection.resume")
+            #expect(screen.text("Your Libraries Are Empty") == nil)
+            #expect(screen.text("Can’t Reach Your Server") == nil)
+        }
+
+        /// Reproduces the 0.9.2 warm-cache 401 regression: when `views-<id>` is
+        /// cached and the server returns 401 Unauthorized, Home MUST surface
+        /// "Session Expired" + "Sign In Again" with NO permanent loading skeletons
+        /// and NEVER display "Your Libraries Are Empty".
+        @Test func warmViewsCacheWith401ShowsSessionExpiredWithoutSkeletons() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let accountId = "mock-server:\(MockJellyfinProtocol.userId)"
+            let cachedViews = [
+                BaseItem(id: MockCatalog.moviesViewId, name: "Movies", kind: .collectionFolder),
+            ]
+            await ContentCache.shared.setScope(accountId)
+            await ContentCache.shared.store(cachedViews, for: "views-\(accountId)")
+
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    app.libraries = cachedViews
+                    MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = { _ in .unauthorized } }
+                }()
+                RootView()
+            }
+
+            try await screen.wait(for: "home.signInAgain")
+            #expect(screen.text("Session Expired") != nil)
+            #expect(screen.text("Discover") == nil, "skeleton Discover section must not remain rendered above Session Expired")
+            #expect(screen.text("Your Libraries Are Empty") == nil)
+        }
+
+        /// Reproduces the 0.9.2 warm-cache offline regression: when `views-<id>` is
+        /// cached and the single saved address is offline, Home MUST surface
+        /// "Can't Reach Your Server" with recovery buttons — NEVER "Your Libraries Are Empty".
+        @Test func warmViewsCacheWithOfflineServerShowsRecoveryNotEmptyLibraries() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let accountId = "mock-server:\(MockJellyfinProtocol.userId)"
+            let cachedViews = [
+                BaseItem(id: MockCatalog.moviesViewId, name: "Movies", kind: .collectionFolder),
+            ]
+            await ContentCache.shared.setScope(accountId)
+            await ContentCache.shared.store(cachedViews, for: "views-\(accountId)")
+
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    app.libraries = cachedViews
+                    MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = { _ in .offline } }
+                }()
+                RootView()
+            }
+
+            try await screen.wait(for: "home.addAddress")
+            #expect(screen.text("Can’t Reach Your Server") != nil)
+            #expect(screen.text("Your Libraries Are Empty") == nil)
+        }
+
+        /// Verifies that when CloudKit delivers a remote alternate URL after launch
+        /// (`checkCloudSignIn -> shareActive`), Home automatically fails over and
+        /// renders content instead of staying stuck on an unreachable error screen.
+        @Test func lateCloudKitRemoteAddressTriggersAutomaticHomeRecovery() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let cloud = MatrixCloudStore([Self.cloudEntry(url: MockJellyfinProtocol.baseURL, alternates: [MockJellyfinProtocol.remoteBaseURL])])
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock {
+                        $0[deviceId] = { req in req.url?.host == MockJellyfinProtocol.host ? .offline : nil }
+                    }
+                    app.accounts.cloud = cloud
+                }()
+                RootView()
+            }
+
+            // Initially only the dead LAN URL is known locally; Home surfaces Add Remote Address.
+            try await screen.wait(for: "home.addAddress")
+            // Now iCloud sync completes and merges the remote URL from another device.
+            await screen.app.checkCloudSignIn()
+            // Must proactively fail over to remote and load Home content!
+            try await screen.waitUntil("recovered via CloudKit remote URL") {
+                screen.app.session?.server.url == MockJellyfinProtocol.remoteBaseURL
+            }
+            try await screen.wait(for: "collection.resume")
+        }
+
+        /// Verifies cold launch against the real `RootView` renders actual Home
+        /// content (Continue Watching + Discover) and never stays on skeletons.
+        @Test func coldLaunchThroughRootViewRendersHomeFeedContent() async throws {
+            await ContentCache.shared.removeAll()
+            var recorder: TransitionRecorder!
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = { recorder = TransitionRecorder(app: app) }()
+                RootView()
+            }
+            defer { recorder.stop(app: screen.app) }
+
+            try await screen.wait(for: "collection.resume")
+            try await screen.wait(for: "home.discover")
+            recorder.stop(app: screen.app)
+            recorder.expectNoOscillation()
+            #expect(screen.text("Your Libraries Are Empty") == nil)
+            #expect(screen.text("Can’t Reach Your Server") == nil)
+        }
+
+        /// Verifies concurrent `resolveServerAddress()` callers coalesce onto
+        /// the single in-flight probe instead of returning `.keptCurrent` early.
+        @Test func concurrentResolveServerAddressCoalescesWithoutDroppingCallers() async throws {
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock {
+                        $0[deviceId] = { req in
+                            if req.url?.host == MockJellyfinProtocol.host { return .offline }
+                            return .delayed(.milliseconds(150))
+                        }
+                    }
+                    if let id = app.session?.server.id {
+                        app.accounts.mergeAddress(MockJellyfinProtocol.remoteBaseURL, for: id, makeActive: false)
+                    }
+                }()
+                Color.clear
+            }
+
+            async let r1 = screen.app.resolveServerAddress()
+            async let r2 = screen.app.resolveServerAddress()
+            let (a, b) = await (r1, r2)
+            #expect(a == .switched(MockJellyfinProtocol.remoteBaseURL))
+            #expect(b == .switched(MockJellyfinProtocol.remoteBaseURL))
+        }
+
+        /// Verifies that when Home fails on cold launch (e.g. while macOS/iOS
+        /// Local Network permission prompt is up), granting permission and
+        /// returning to foreground within < 8 s bypasses the debounce and
+        /// immediately loads Home content.
+        @Test func homeNeedsRecoveryBypassesForegroundDebounceAndRecoversHome() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = { _ in .offline } }
+                }()
+                RootView()
+            }
+
+            try await screen.wait(for: "home.addAddress")
+            #expect(screen.app.homeNeedsRecovery == true)
+
+            // Simulate user clicking Allow on Local Network prompt 1 s after launch.
+            MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil }
+            screen.app.enterForeground()
+
+            try await screen.wait(for: "collection.resume")
+            #expect(screen.app.homeNeedsRecovery == false)
+            #expect(screen.text("Can’t Reach Your Server") == nil)
+        }
+
+        /// Reproduces Kristian's real server failure where `/UserViews` takes
+        /// >15 s (or hangs) while `/UserItems/Resume` and `/Shows/NextUp`
+        /// answer quickly: Home MUST render Continue Watching within < 2 s,
+        /// fire at most ONE `/UserViews` request (single-flight), and never
+        /// show "Can't Reach Your Server".
+        @Test func slowOrHangingUserViewsDoesNotBlockHomePhase1() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            let userViewsHits = Mutex<Int>(0)
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let start = ContinuousClock.now
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock {
+                        $0[deviceId] = { req in
+                            let path = req.url?.path ?? ""
+                            if path.hasSuffix("/UserViews") {
+                                userViewsHits.withLock { $0 += 1 }
+                                return .delayed(.seconds(10))
+                            }
+                            return nil
+                        }
+                    }
+                }()
+                RootView()
+            }
+
+            try await screen.wait(for: "collection.resume", timeout: .milliseconds(2500))
+            let elapsed = start.duration(to: .now)
+            #expect(elapsed < .seconds(2), "Home Phase 1 blocked on slow /UserViews (\(elapsed))")
+            #expect(userViewsHits.withLock { $0 } <= 1, "Expected single-flight /UserViews (got \(userViewsHits.withLock { $0 }))")
+            #expect(screen.text("Can’t Reach Your Server") == nil)
+            #expect(screen.text("Your Libraries Are Empty") == nil)
+        }
+
+        /// Reproduces an away-from-home device whose saved LAN address silently
+        /// blackholes packets (no ECONNREFUSED) while its remote address is
+        /// healthy: Home MUST fail over to remote and render within < 3.5 s
+        /// instead of waiting out the 15 s URLSession request timeout.
+        @Test func blackholedLANWithFastRemoteFailsOverWithinTimeBudget() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let start = ContinuousClock.now
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock {
+                        $0[deviceId] = { req in
+                            // Local LAN hangs like a blackholed private IP away from home.
+                            if req.url?.host == MockJellyfinProtocol.host {
+                                return .delayed(.seconds(25))
+                            }
+                            // Remote Cloudflare Tunnel answers in ~80 ms.
+                            return .delayed(.milliseconds(80))
+                        }
+                    }
+                    if let id = app.session?.server.id {
+                        app.accounts.mergeAddress(MockJellyfinProtocol.remoteBaseURL, for: id, makeActive: false)
+                    }
+                    Task { _ = await app.resolveServerAddress() }
+                }()
+                RootView()
+            }
+
+            try await screen.wait(for: "collection.resume", timeout: .seconds(4))
+            let elapsed = start.duration(to: .now)
+            #expect(elapsed < .seconds(3.5), "Failover from blackholed LAN exceeded 3.5 s time budget (\(elapsed))")
+            #expect(screen.app.session?.server.url == MockJellyfinProtocol.remoteBaseURL)
+            #expect(screen.text("Can’t Reach Your Server") == nil)
+        }
+
+        /// Verifies cold Home launch fires at most ONE `/UserViews` request
+        /// (no duplicate MainTabView + HomeView stampede) and ZERO per-genre
+        /// `limit=0&genres=...` COUNT(*) queries against SQLite.
+        @Test func homeLaunchFiresSingleUserViewsAndZeroGenreCountStorm() async throws {
+            await ContentCache.shared.removeAll()
+            var deviceId = ""
+            let userViewsHits = Mutex<Int>(0)
+            let genreCountHits = Mutex<Int>(0)
+            defer {
+                if !deviceId.isEmpty { MockJellyfinProtocol.faultsByDeviceId.withLock { $0[deviceId] = nil } }
+            }
+            let screen = Screen([], size: Screen.wide) { app in
+                let _ = {
+                    deviceId = app.accounts.baseDeviceId
+                    MockJellyfinProtocol.faultsByDeviceId.withLock {
+                        $0[deviceId] = { req in
+                            let path = req.url?.path ?? ""
+                            let query = req.url?.query ?? ""
+                            if path.hasSuffix("/UserViews") {
+                                userViewsHits.withLock { $0 += 1 }
+                            } else if path.hasSuffix("/Items"), query.contains("limit=0"), query.contains("genres=") {
+                                genreCountHits.withLock { $0 += 1 }
+                            }
+                            return nil
+                        }
+                    }
+                }()
+                RootView()
+            }
+
+            try await screen.wait(for: "collection.resume")
+            try await screen.wait(for: "home.discover")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(userViewsHits.withLock { $0 } == 1, "Duplicate /UserViews requests fired on launch (\(userViewsHits.withLock { $0 }))")
+            #expect(genreCountHits.withLock { $0 } == 0, "Genre COUNT(*) query storm fired on launch (\(genreCountHits.withLock { $0 }))")
+        }
     }
 }
 #endif

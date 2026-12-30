@@ -5,6 +5,16 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.9.3
+
+Fixed Home screen timeouts on busy Jellyfin servers and away-from-home launches across Apple TV, iPhone, iPad, and Mac.
+
+Home loading & reliability
+- Decoupled Home's first render (Continue Watching and Next Up) from `/UserViews` so playable rows appear immediately instead of timing out at 15 seconds when a Jellyfin server's library-view query is slow or backed up on SQLite.
+- Deduplicated `/UserViews` into a single lightweight request (with a 30-second budget and short in-memory cache) instead of firing duplicate concurrent requests at launch, and removed the 30-query genre count storm and immediate background indexing that saturated Jellyfin on startup.
+- Cut away-from-home failover from a stuck local address down from 15+ seconds to ~1–3 seconds (3 s fast local Phase 1 timeout, 800 ms local preference window, 3 s probes, macOS wake-from-sleep detection, and background network-change tracking) while rejecting loopback addresses reported by reverse proxies and tunnels.
+- Fixed warm library-view cache hiding dead-LAN failover or 401 errors behind "Your Libraries Are Empty", fixed lingering loading skeletons above "Session Expired", kept the iPhone profile/Settings tab accessible while libraries load, and restored automatic sidebar/tab recovery after Local Network permission is granted on every platform.
+
 ## 0.9.2
 
 Eliminated audio glitching across HDMI, soundbars, AirPlay, Bluetooth, and remote streams, plus automatic failover when picking a previously-used server.

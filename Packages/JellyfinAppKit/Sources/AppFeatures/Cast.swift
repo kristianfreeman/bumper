@@ -160,6 +160,7 @@ private struct RemoteSheet: View {
 /// the remote.
 struct CastBar: View {
     let cast: CastLink
+    var fillsHeight: Bool = true
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @State private var showsRemote = false
 
@@ -194,8 +195,9 @@ struct CastBar: View {
             }
         }
         .padding(.horizontal, Space.l)
+        .padding(.vertical, fillsHeight ? 0 : Space.s)
         .padding(.bottom, Space.xs)                        // the text sits clear of the progress line
-        .frame(maxHeight: .infinity)                // the bar's full height: the line runs along its foot
+        .frame(maxHeight: fillsHeight ? .infinity : nil)   // full height inside tabViewBottomAccessory; intrinsic inside safeAreaInset
         .overlay(alignment: .bottom) { progress }
         .animation(.default, value: cast.nowPlaying?.paused)
         .sheet(isPresented: $showsRemote) { RemoteSheet() }
@@ -286,11 +288,12 @@ extension View {
             Group {
                 if #available(iOS 26.1, *) {
                     tabViewBottomAccessory(isEnabled: shown) { CastBar(cast: cast) }
-                } else if shown {
-                    // iOS 26.0: an accessory always shows, so only while there's one.
-                    tabViewBottomAccessory { CastBar(cast: cast) }
                 } else {
-                    self
+                    // iOS 26.0: unconditional safeAreaInset avoids tearing down
+                    // and rebuilding TabView/HomeView when cast state changes.
+                    safeAreaInset(edge: .bottom) {
+                        if shown { CastBar(cast: cast, fillsHeight: false).background(.bar) }
+                    }
                 }
             }
             .overlay { CastNoticeBanner(cast: cast) }

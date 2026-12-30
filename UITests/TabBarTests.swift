@@ -1,11 +1,12 @@
 import XCTest
 
-/// The tab bar along the top (like the Music app's): reached from the page
-/// with Up and Menu, and left with Down back to the page's cards.
+/// The sidebar along the TV's left edge (`tabViewStyle(.sidebarAdaptable)`):
+/// reached from the page with Left, Up (from the top row), and Menu, and left
+/// with Right back to the page's cards.
 @MainActor
 final class TabBarTests: XCTestCase {
-    /// Up from the first card, and Menu, both put focus on the tabs; Down
-    /// goes back to the cards (not to the profile corner on the way).
+    /// Up from the first card, and Menu, both put focus on the sidebar; Right
+    /// goes back to the cards.
     func testUpAndMenuReachTheTabsAndDownComesBack() {
         let app = launchHome()
         let remote = XCUIRemote.shared
@@ -15,17 +16,17 @@ final class TabBarTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["SHOTS_DIR"] {
             try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(dir)/tabbar.png"))
         }
-        XCTAssertTrue(afterUp.hasPrefix("TABBAR"), "Up from the first card: focus on \(afterUp), not the tabs")
-        remote.press(.down)
-        // Back on the page: Home's pick (its Play) or a card.
-        let onPage = { ["card.", "home.pick."].contains { app.focused.identifier.hasPrefix($0) } }
+        XCTAssertTrue(afterUp.hasPrefix("TABBAR"), "Up from the first card: focus on \(afterUp), not the sidebar")
+        remote.press(.right)
+        // Back on the page: a Home card or Discover row.
+        let onPage = { ["card.", "discover."].contains { app.focused.identifier.hasPrefix($0) } }
         waitUntil(2) { onPage() }
-        XCTAssertTrue(onPage(), "Down from the tabs: focus on \(focusedDescription(app)), not the page")
+        XCTAssertTrue(onPage(), "Right from the sidebar: focus on \(focusedDescription(app)), not the page")
         remote.press(.menu)
-        XCTAssertTrue(onTabs(app), "Menu: focus on \(focusedDescription(app)), not the tabs")
+        XCTAssertTrue(onTabs(app), "Menu: focus on \(focusedDescription(app)), not the sidebar")
     }
 
-    /// Scrolled down the page, Menu goes back up to the tabs (in one press
+    /// Scrolled down the page, Menu goes back to the sidebar (in one press
     /// or two, as in Apple's apps).
     func testMenuFromALowerRowReachesTheTabs() {
         let app = launchHome()
@@ -37,7 +38,7 @@ final class TabBarTests: XCTestCase {
         XCTAssertTrue(onTabs(app), "Menu from \(onCard): focus on \(focusedDescription(app))")
     }
 
-    /// After watching something and leaving the player, the tabs still answer.
+    /// After watching something and leaving the player, the sidebar still answers.
     func testTabsAfterLeavingThePlayer() {
         let app = XCUIApplication()
         app.launchArguments = ["-mock", "-mockHTTP", "-mockPort", "0", "-mockMedia", PlayerTests.media, "-reset", "-autoplay", "media-1"]
@@ -50,63 +51,71 @@ final class TabBarTests: XCTestCase {
             time.gone(within: 1)
         }
         XCTAssertFalse(time.exists, "couldn't leave the player")
-        XCTAssertTrue(app.descendants(matching: .any)["home.pick.play"].exists(within: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["card.resume.movie-0001"].exists(within: 5))
         app.focusSettles()
         remote.press(.up)
         XCTAssertTrue(onTabs(app), "After the player, Up: focus on \(focusedDescription(app))")
     }
 }
 
-/// Along the tab bar: each tab's page, the profile at the end, and room
+/// Along the sidebar: each place's page, your header at the top, and room
 /// for every library.
 @MainActor
 final class TabBarPlacesTests: XCTestCase {
-    /// Moving along the tabs changes the page; Down lands in that page.
+    /// Moving down the sidebar changes the page; Right lands in that page.
     func testMovingAlongTheTabsChangesThePage() {
         let app = launchHome()
         let remote = XCUIRemote.shared
-        remote.press(.up)
-        onTabs(app)
-        remote.press(.right, movingFocusIn: app)                // Home → the first library
+        remote.press(.left)
+        XCTAssertTrue(onTabs(app), "Left didn't open sidebar: focus on \(focusedDescription(app))")
+        waitUntil(5) { app.cells.count >= 4 }                    // wait for library tabs to populate
+        remote.press(.down, movingFocusIn: app)                 // Home → the first library (Movies)
         let tab = focusedDescription(app)
-        XCTAssertTrue(tab.hasPrefix("TABBAR"), "Right along the tabs: focus on \(tab)")
-        let resume = app.descendants(matching: .any)["home.pick.play"]
-        let onHome = { resume.exists && resume.isHittable }     // (isHittable on what's gone looks again for a second)
+        XCTAssertTrue(tab.hasPrefix("TABBAR"), "Down along the sidebar: focus on \(tab)")
+        remote.press(.select)                                   // activate the focused sidebar tab
+        // Home has Next Up (`collection.nextup`), while Movies shows its own "Movies" masthead.
+        let homeOnly = app.descendants(matching: .any)["collection.nextup"]
+        let onHome = { homeOnly.exists && homeOnly.isHittable }
         waitUntil(3) { !onHome() }                              // its page in
         app.focusSettles(quiet: 0.2)
-        remote.press(.down)
+        if focusedDescription(app).hasPrefix("TABBAR") {
+            remote.press(.right)
+        }
         waitUntil(3) { !onHome() && !focusedDescription(app).hasPrefix("TABBAR") }
         XCTAssertFalse(onHome(), "still on Home after moving to \(tab)")
-        XCTAssertFalse(focusedDescription(app).hasPrefix("TABBAR"), "Down from \(tab) didn't reach the page")
+        XCTAssertFalse(focusedDescription(app).hasPrefix("TABBAR"), "Right from \(tab) didn't reach the page")
     }
 
-    /// You're the last tab (your picture and name): Right along the tabs
-    /// reaches it, it opens your profile, and Down goes into that page.
+    /// Your picture and name sit in the sidebar header, and Settings is at the
+    /// end of the sidebar (where Profile lives on tvOS).
     func testTheProfileIsTheLastTab() {
         let app = launchHome()
         let remote = XCUIRemote.shared
-        remote.press(.up)
-        onTabs(app)
-        let profile = app.buttons["Tester"]
-        XCTAssertTrue(remote.press(.right, in: app, atMost: 8) { profile.hasFocus }, "couldn't reach the profile tab (focus: \(focusedDescription(app)))")
-        XCTAssertTrue(app.staticTexts["Episodes watched"].exists(within: 3), "the profile tab didn't show the profile")
-        remote.press(.left, movingFocusIn: app)
-        XCTAssertTrue(focusedDescription(app).hasPrefix("TABBAR"), "Left from the profile tab: focus on \(focusedDescription(app))")
+        remote.press(.left)
+        XCTAssertTrue(onTabs(app), "Left didn't open sidebar")
+        XCTAssertTrue(app.staticTexts["Tester"].exists(within: 3), "sidebar header didn't show the user's name")
+        let reachedSettings = remote.press(.down, in: app, atMost: 8) { app.focused.buttons["gearshape"].exists }
+        XCTAssertTrue(reachedSettings, "couldn't reach Settings in the sidebar (focus: \(focusedDescription(app)))")
+        remote.press(.up, movingFocusIn: app)
+        XCTAssertTrue(focusedDescription(app).hasPrefix("TABBAR"), "Up from Settings: focus on \(focusedDescription(app))")
     }
 
     /// A real server's spread of libraries (two books libraries, collections,
-    /// playlists, home videos) and two more: every tab is on the bar.
+    /// playlists, home videos) and two more: every sidebar item fits on screen
+    /// and stays within tvOS's 7-tab sidebar ceiling.
     func testEveryLibraryTabFits() {
         let app = launchHome(["-mockLibraries", "Books:books,Collections:boxsets,Playlists:playlists,Videos:homevideos,Kids:movies,Anime:tvshows"])
-        XCUIRemote.shared.press(.up)
-        onTabs(app)
-        app.focusSettles()                                          // the bar done growing in
+        XCUIRemote.shared.press(.left)
+        XCTAssertTrue(onTabs(app), "Left didn't open sidebar")
+        waitUntil(5) { app.cells.count >= 5 }                    // wait for libraries + audiobook check
+        app.focusSettles()                                          // the sidebar done growing in
         let window = app.windows.firstMatch.frame
-        let tabs = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d", XCUIElement.ElementType.button.rawValue)).allElementsBoundByIndex
-            .filter { $0.frame.maxY < 170 && $0.frame.width > 0 }
-        print("TABBAR-DEBUG tabs: \(tabs.map { "'\($0.label)'" }.joined(separator: " "))")
-        XCTAssertGreaterThanOrEqual(tabs.count, 5, "too few tabs on the bar")
-        for t in tabs { XCTAssertTrue(window.contains(t.frame), "tab '\(t.label)' runs off the screen") }
+        let tabs = app.cells.allElementsBoundByIndex
+            .filter { $0.frame.maxX <= 460 && $0.frame.width > 0 && $0.frame.height > 0 }
+        print("TABBAR-DEBUG tabs: \(tabs.count)")
+        XCTAssertGreaterThanOrEqual(tabs.count, 5, "too few items in the sidebar")
+        XCTAssertLessThanOrEqual(tabs.count, 7, "sidebar exceeded tvOS's 7-tab limit")
+        for t in tabs { XCTAssertTrue(window.contains(t.frame), "sidebar item runs off the screen: \(t.frame)") }
     }
 }
 
@@ -115,12 +124,12 @@ extension XCTestCase {
     /// What has focus, in one look (each property of an element is another).
     fileprivate func focusedDescription(_ app: XCUIApplication) -> String {
         guard let f = try? app.focused.snapshot() else { return "nothing" }
-        // Tab bar items: along the top of the screen, and not the profile corner.
-        let inTabBar = f.frame.maxY < 170
+        // Sidebar cells sit along the left edge of the screen.
+        let inTabBar = f.elementType == .cell && f.frame.maxX <= 460
         return "\(inTabBar ? "TABBAR " : "")\(f.elementType.rawValue) '\(f.label)' [\(f.identifier)] \(Int(f.frame.minX)),\(Int(f.frame.minY)) \(Int(f.frame.width))x\(Int(f.frame.height))"
     }
 
-    /// Until focus is on the tabs, and done moving there (a press while
+    /// Until focus is in the sidebar, and done moving there (a press while
     /// the bar is still taking it went nowhere).
     @discardableResult
     fileprivate func onTabs(_ app: XCUIApplication, within timeout: TimeInterval = 2) -> Bool {
@@ -133,7 +142,7 @@ extension XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-mock", "-reset"] + extra
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["home.pick.play"].exists(within: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["card.resume.movie-0001"].exists(within: 8))
         app.focusSettles()
         return app
     }
