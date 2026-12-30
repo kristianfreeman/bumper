@@ -626,53 +626,115 @@ final class AppModel {
 
     /// Signing in from iCloud: who, while it happens (the first screen says so).
     private(set) var cloudSignIn: String?
+    @ObservationIgnored private var cloudSignInTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudSignInEntryKey: String?
+    @ObservationIgnored private var cloudSignInDismissed = false
+    @ObservationIgnored private var attemptedCloudFingerprints: Set<String> = []
+    @ObservationIgnored private var suppressedCloudKeys: Set<String> = []
+
+    /// Starts iCloud auto-sign-in in a task owned by `AppModel` (never inside
+    /// a conditionally-mounted view's `.task`, which SwiftUI would cancel the
+    /// moment `cloudSignIn` swaps `OnboardingView` for the progress screen).
+    func startCloudSignIn() {
+        guard session == nil, cloudSignIn == nil, cloudSignInTask == nil, !cloudSignInDismissed, accounts.cloud != nil else { return }
+        cloudSignInTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.cloudSignInTask = nil }
+            await self.signInFromCloud()
+        }
+    }
+
+    /// Cancels an in-flight iCloud sign-in so the user can sign in manually
+    /// without being pulled back into auto-sign-in.
+    func cancelCloudSignIn() {
+        cloudSignInDismissed = true
+        if let key = cloudSignInEntryKey { suppressedCloudKeys.insert(key) }
+        cloudSignInTask?.cancel()
+        cloudSignInTask = nil
+        cloudSignInEntryKey = nil
+        cloudSignIn = nil
+    }
+
+    private static func cloudFingerprint(_ entry: CloudSignIn) -> String {
+        let urls = entry.server.allURLs.map(\.absoluteString).sorted().joined(separator: ",")
+        return "\(entry.key)|\(entry.token)|\(urls)"
+    }
 
     /// No sign-in on this device, but one on another (iCloud Keychain): sign
     /// in as that person with a sign-in of this device's own — its Quick
     /// Connect code approved with the shared one — or, with Quick Connect
     /// off on the server, the shared sign-in itself.
     func signInFromCloud() async {
-        guard session == nil, cloudSignIn == nil, let cloud = accounts.cloud else { return }
+        guard session == nil, cloudSignIn == nil, !cloudSignInDismissed, let cloud = accounts.cloud else { return }
         let list = await cloud.load()
         TraceFile.write("accounts", "iCloud sign-ins: \(list.map { String($0.count) } ?? "unknown")\(await cloud.lastError.map { " (\($0))" } ?? "")")
-        guard session == nil, cloudSignIn == nil, let entry = list?.first else { return }
+        guard !Task.isCancelled, session == nil, cloudSignIn == nil, !cloudSignInDismissed, let entry = list?.first else { return }
+        let fingerprint = Self.cloudFingerprint(entry)
+        guard !suppressedCloudKeys.contains(entry.key), !attemptedCloudFingerprints.contains(fingerprint) else { return }
+
+        cloudSignInEntryKey = entry.key
         cloudSignIn = "\(entry.account.userName) on \(entry.server.name)"
-        defer { cloudSignIn = nil }
-        TraceFile.write("accounts", "signing in from iCloud as \(entry.account.userName) on \(entry.server.name)")
-        // Probe all known addresses (local + remote) so a new device away from
-        // home doesn't stall on a synced LAN IP when a remote URL is saved.
-        var server = entry.server
-        if server.allURLs.count > 1 {
-            let probeSession = accounts.makeProbeSession()
-            defer { probeSession.finishTasksAndInvalidate() }
-            let info = accounts.clientInfo(forUser: entry.account.userId)
-            if let hit = await ServerReachability.pickReachable(for: server, probe: { url in
-                let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
-                return try? await client.publicSystemInfo()
-            }) {
-                server = server.merging(addresses: [hit.url], active: hit.url)
-            }
+        defer {
+            cloudSignIn = nil
+            cloudSignInEntryKey = nil
         }
+        TraceFile.write("accounts", "signing in from iCloud as \(entry.account.userName) on \(entry.server.name)")
+
+        // Probe all known addresses (single or multi-address) with a bounded
+        // timeout so an unreachable LAN IP fails fast instead of hanging or
+        // looping, and a remote URL can learn Jellyfin's LAN address.
+        let info = accounts.clientInfo(forUser: entry.account.userId)
+        var server = entry.server
+        let probeSession = accounts.makeProbeSession(timeout: 5)
+        defer { probeSession.finishTasksAndInvalidate() }
+        guard let hit = await ServerReachability.pickReachable(for: server, probe: { url in
+            let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
+            return try? await client.publicSystemInfo()
+        }) else {
+            guard !Task.isCancelled else { return }
+            TraceFile.write("accounts", "iCloud sign-in server unreachable for \(entry.server.name)")
+            attemptedCloudFingerprints.insert(fingerprint)
+            return
+        }
+        guard !Task.isCancelled, session == nil else { return }
+        var discovered = [hit.url]
+        if let localURL = ServerReachability.reportedLocalURL(from: hit.info) {
+            discovered.append(localURL)
+        }
+        server = server.merging(addresses: discovered, active: hit.url)
+
+        let authSession = accounts.makeProbeSession(timeout: 8)
+        defer { authSession.finishTasksAndInvalidate() }
         let resolvedEntry = CloudSignIn(server: server, account: entry.account, token: entry.token)
-        let mine = accounts.client(for: server, userId: entry.account.userId)
-        let theirs = accounts.client(for: server, userId: entry.account.userId).authenticated(token: entry.token, userId: entry.account.userId)
+        let mine = JellyfinClient(baseURL: server.url, clientInfo: info, session: authSession)
+        let theirs = JellyfinClient(baseURL: server.url, clientInfo: info, session: authSession)
+            .authenticated(token: entry.token, userId: entry.account.userId)
         do {
             guard try await mine.quickConnectEnabled() else { throw JellyfinError.unauthorized }
             let state = try await mine.quickConnectInitiate()
             try await theirs.quickConnectAuthorize(code: state.code)
             for _ in 0..<10 {
+                try Task.checkCancellation()
                 if (try? await mine.quickConnectState(secret: state.secret))?.authenticated == true { break }
-                try? await Task.sleep(for: .milliseconds(500))
+                try await Task.sleep(for: .milliseconds(500))
             }
+            try Task.checkCancellation()
             let result = try await mine.authenticate(quickConnectSecret: state.secret)
+            guard !Task.isCancelled, session == nil else { return }
             TraceFile.write("accounts", "signed in from iCloud with this device's own sign-in")
             didSignIn(accounts.signIn(server: server, result: result))
+        } catch is CancellationError {
+            TraceFile.write("accounts", "iCloud sign-in cancelled")
+            return
         } catch {
+            guard !Task.isCancelled, session == nil else { return }
             // Quick Connect off (or refused): the shared sign-in, if it still works.
             guard (try? await theirs.currentUser()) != nil else {
                 TraceFile.write("accounts", "iCloud sign-in no longer works: \(error)")
+                attemptedCloudFingerprints.insert(fingerprint)
                 return
             }
+            guard !Task.isCancelled, session == nil else { return }
             TraceFile.write("accounts", "signed in from iCloud with the shared sign-in (\(error))")
             didSignIn(accounts.adopt(resolvedEntry))
         }
@@ -695,6 +757,7 @@ final class AppModel {
     /// Signed out on another device: here too.
     private func signOutHere(reason: String) {
         guard let session else { return }
+        suppressedCloudKeys.insert(session.id)
         TraceFile.write("accounts", reason)
         let client = session.client
         Task { try? await client.logout() }
@@ -868,12 +931,20 @@ final class AppModel {
 
     func didSignIn(_ session: UserSession) {
         addingAccount = false
+        cloudSignInTask?.cancel()
+        cloudSignInTask = nil
+        cloudSignInEntryKey = nil
+        cloudSignIn = nil
+        cloudSignInDismissed = false
+        suppressedCloudKeys.removeAll()
+        attemptedCloudFingerprints.removeAll()
         self.session = session
         startNetworkMonitor()
     }
 
     func signOut() {
         guard let session else { return }
+        suppressedCloudKeys.insert(session.id)
         let client = session.client
         Task { try? await client.logout() }
         accounts.signOut(session.account.id)
@@ -1143,7 +1214,7 @@ final class AppModel {
         contentChanges += 1
         if !options.mock {
             if session == nil {
-                Task { await signInFromCloud() }
+                startCloudSignIn()
             } else {
                 Task {
                     await checkCloudSignIn()

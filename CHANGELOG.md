@@ -5,6 +5,14 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.9.1
+
+Fixed an infinite sign-in loop on new Apple TV and device installations when signing in automatically from iCloud.
+
+Sign-in & onboarding
+- Fixed a loop where new devices on an existing iCloud account repeatedly flashed between Server Discovery and "Signing in as … from your other devices" because switching to the progress view cancelled the in-flight iCloud sign-in task.
+- Added a Sign In Manually option (and Menu/Back support on Apple TV) on the iCloud sign-in screen so you can skip automatic sign-in at any time, bounded server probe timeouts when a synced address is unreachable, and prevented signing out from racing with iCloud removal.
+
 ## 0.9.0
 
 Automatic home/remote server failover, black-screen playback recovery, smarter offline error handling, and one-tap field diagnostics.

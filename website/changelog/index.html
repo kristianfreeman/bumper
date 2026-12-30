@@ -20,6 +20,15 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-9-1">
+<h2 id="v0-9-1">0.9.1</h2>
+<p>Fixed an infinite sign-in loop on new Apple TV and device installations when signing in automatically from iCloud.</p>
+<h3>Sign-in &amp; onboarding</h3>
+<ul>
+<li>Fixed a loop where new devices on an existing iCloud account repeatedly flashed between Server Discovery and "Signing in as … from your other devices" because switching to the progress view cancelled the in-flight iCloud sign-in task.</li>
+<li>Added a Sign In Manually option (and Menu/Back support on Apple TV) on the iCloud sign-in screen so you can skip automatic sign-in at any time, bounded server probe timeouts when a synced address is unreachable, and prevented signing out from racing with iCloud removal.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-9-0">
 <h2 id="v0-9-0">0.9.0</h2>
 <p>Automatic home/remote server failover, black-screen playback recovery, smarter offline error handling, and one-tap field diagnostics.</p>

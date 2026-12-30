@@ -115,11 +115,17 @@ struct RootView: View {
                     ProgressView()      // ui-lint: allow state — sign-in, not a page
                     Text("Signing in as \(who)…").font(.lineTitle).foregroundStyle(theme.primaryText)
                     Text("From your other devices.").font(.detailText).foregroundStyle(theme.secondaryText)
+                    Pill("Sign In Manually", systemImage: "person.badge.key", size: .small, alwaysShowsTitle: true) {
+                        app.cancelCloudSignIn()
+                    }
+                    .padding(.top, Space.m)
+                    .accessibilityIdentifier("onboarding.cloudSignIn.cancel")
                 }
+                .tvExitCommand { app.cancelCloudSignIn() }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("onboarding.cloudSignIn")
             } else {
                 OnboardingView()
-                    .task { await app.signInFromCloud() }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -127,7 +133,10 @@ struct RootView: View {
                 PerfHUD().padding(Space.xxxl).allowsHitTesting(false)
             }
         }
-        .onAppear { PerfRecorder.shared.start() }
+        .onAppear {
+            PerfRecorder.shared.start()
+            app.startCloudSignIn()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { app.enterForeground() }
             if phase == .background { app.enterBackground() }

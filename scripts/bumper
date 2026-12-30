@@ -77,7 +77,11 @@ case "$cmd" in
       tvos)  build_tvos ;;
       ios)   build_ios ;;
       macos) build_macos ;;
-      all)   build_tvos && build_ios && build_macos ;;
+      all)
+        build_tvos
+        build_ios
+        build_macos
+        ;;
       *) echo "Usage: scripts/bumper build [tvos|ios|macos|all]" >&2; exit 1 ;;
     esac
     echo "build $target: OK"

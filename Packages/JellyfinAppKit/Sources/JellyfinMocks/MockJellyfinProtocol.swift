@@ -36,6 +36,8 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
         /// Mutates valid JSON responses: strips optional fields (`RunTimeTicks`,
         /// `ImageTags`), injects long/CJK/RTL names, and disables transcoding in Policy.
         case mutatedPayload
+        /// Delays a normal response by the given duration (scoped per DeviceId).
+        case delayed(Duration)
     }
 
     public static let faultsByDeviceId = Mutex<[String: @Sendable (URLRequest) -> Fault?]>([:])
@@ -66,12 +68,15 @@ public final class MockJellyfinProtocol: URLProtocol, @unchecked Sendable {
     }
 
     public override func startLoading() {
-        let delay = Self.latency.withLock { $0 }
         let injected = Self.faultFor(request)
+        var delay = Self.latency.withLock { $0 }
+        if case .delayed(let extra) = injected { delay += extra }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay.timeInterval) { [self] in
             guard !cancelled.load(ordering: .relaxed) else { return }
             if let injected {
                 switch injected {
+                case .delayed:
+                    break
                 case .offline:
                     client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
                     return
