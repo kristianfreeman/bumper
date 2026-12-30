@@ -113,14 +113,21 @@ struct RootView: View {
                 // Signed in on another of your devices: this one follows.
                 VStack(spacing: Space.l) {
                     ProgressView()      // ui-lint: allow state — sign-in, not a page
-                    Text("Signing in as \(who)…").font(.lineTitle).foregroundStyle(theme.primaryText)
-                    Text("From your other devices.").font(.detailText).foregroundStyle(theme.secondaryText)
+                    Text("Signing in as \(who)…")
+                        .font(.lineTitle)
+                        .foregroundStyle(theme.primaryText)
+                        .multilineTextAlignment(.center)
+                    Text("From your other devices.")
+                        .font(.detailText)
+                        .foregroundStyle(theme.secondaryText)
+                        .multilineTextAlignment(.center)
                     Pill("Sign In Manually", systemImage: "person.badge.key", size: .small, alwaysShowsTitle: true) {
                         app.cancelCloudSignIn()
                     }
                     .padding(.top, Space.m)
                     .accessibilityIdentifier("onboarding.cloudSignIn.cancel")
                 }
+                .padding(.horizontal, Layout.horizontalMargin)
                 .tvExitCommand { app.cancelCloudSignIn() }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("onboarding.cloudSignIn")

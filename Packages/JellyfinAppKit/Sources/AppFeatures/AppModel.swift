@@ -99,6 +99,9 @@ nonisolated struct LaunchOptions: Sendable {
     var mockPort: UInt16 = 8097
     /// `-mock -mockOnboarding`: start signed out, with the mock server listed (onboarding tests).
     var mockOnboarding = false
+    /// `-mock -mockOnboarding -mockCloudSignIn`: seed an in-memory CloudKit entry
+    /// so tvOS/iOS UI tests exercise the real `AppRoot -> RootView -> cloudSignIn` path.
+    var mockCloudSignIn = false
     /// Start a sleep timer of this many seconds (tests).
     var sleepAfterSeconds: Int?
     /// Run the seek benchmark once playback starts (scripts/seek-bench.sh).
@@ -136,6 +139,7 @@ nonisolated struct LaunchOptions: Sendable {
         mockHTTP = arguments.contains("-mockHTTP")
         if let i = arguments.firstIndex(of: "-mockPort"), i + 1 < arguments.count, let port = UInt16(arguments[i + 1]) { mockPort = port }
         mockOnboarding = arguments.contains("-mockOnboarding")
+        mockCloudSignIn = arguments.contains("-mockCloudSignIn")
         if let i = arguments.firstIndex(of: "-simulateModel"), i + 1 < arguments.count { simulateModel = arguments[i + 1] }
         if let i = arguments.firstIndex(of: "-simulateModeSwitch"), i + 1 < arguments.count { simulateModeSwitchMs = Int(arguments[i + 1]) }
         if let i = arguments.firstIndex(of: "-route"), i + 1 < arguments.count { route = arguments[i + 1] }
@@ -422,9 +426,30 @@ final class AppModel {
         downloads?.allowsCellular = settings.downloadsOverCellular
         libraryUsage = LibraryUsage(defaults: defaults)
         trackMemory = TrackMemory(defaults: defaults)
-        capabilities = Perf.measureSync("capabilities.probe", "launch.capabilities") { DeviceCapabilities.probe() }
+        // Configure AVAudioSession BEFORE probing DeviceCapabilities so
+        // `maximumOutputNumberOfChannels` reports the real receiver/soundbar
+        // channel count instead of pre-configuration stereo (2).
+        capabilities = Perf.measureSync("capabilities.probe", "launch.capabilities") {
+            #if !os(macOS)
+            let audio = AVAudioSession.sharedInstance()
+            try? audio.setCategory(.playback, mode: .moviePlayback)
+            try? audio.setSupportsMultichannelContent(true)
+            #if os(tvOS)
+            try? audio.setActive(true)
+            #else
+            if !audio.isOtherAudioPlaying { try? audio.setActive(true) }
+            #endif
+            #endif
+            return DeviceCapabilities.probe()
+        }
 
-        if !options.mock { accounts.cloud = CloudSignIns() }               // your sign-in on your other devices
+        if !options.mock {
+            accounts.cloud = CloudSignIns()                               // your sign-in on your other devices
+        } else if options.mockCloudSignIn {
+            let server = ServerRecord(id: "mock-server", name: "Mock Jellyfin", url: MockJellyfinProtocol.baseURL, version: "10.11.11")
+            let account = AccountRecord(serverId: server.id, userId: MockJellyfinProtocol.userId, userName: "Tester", imageTag: "avatar1")
+            accounts.cloud = MockLaunchCloudSignIns(entry: CloudSignIn(server: server, account: account, token: MockJellyfinProtocol.token))
+        }
         var initialSession = accounts.restoreActiveSession()
         if options.mockHTTP, let url = Self.startMockServer(port: options.mockPort) {
             // Fresh session every launch: the loopback URL is what AVPlayer sees.
@@ -440,7 +465,7 @@ final class AppModel {
             initialSession = accounts.signIn(server: server, result: MockJellyfinProtocol.authenticationResult)
         }
         self.defaults = defaults
-        Self.configureAudioSession()
+        configureAudioSession()
         InputTrace.install()
         session = initialSession
         if !options.mock, session != nil {
@@ -525,15 +550,75 @@ final class AppModel {
         return nil
     }
 
-    /// Movie playback mode + multichannel output so
-    /// 5.1/7.1/Atmos reach the receiver.
-    private static func configureAudioSession() {
+    @ObservationIgnored private var audioSessionObservers: [any NSObjectProtocol] = []
+
+    /// Movie playback mode + multichannel output so 5.1/7.1/Atmos reach the
+    /// receiver. On iOS/iPadOS, avoid interrupting another app's music at cold
+    /// launch; activate only when playback starts (or when nothing else is playing).
+    private func configureAudioSession() {
         #if !os(macOS)                                   // the Mac has no audio session
         let audio = AVAudioSession.sharedInstance()
-        try? audio.setCategory(.playback, mode: .moviePlayback)
-        try? audio.setSupportsMultichannelContent(true)
-        try? audio.setActive(true)
+        do {
+            try audio.setCategory(.playback, mode: .moviePlayback)
+            try audio.setSupportsMultichannelContent(true)
+            #if os(tvOS)
+            try audio.setActive(true)
+            #else
+            if !audio.isOtherAudioPlaying {
+                try audio.setActive(true)
+            }
+            #endif
+        } catch {
+            TraceFile.write("audio", "initial audio session setup failed: \(error.localizedDescription)")
+        }
         AudioSessionReport.start()
+        if audioSessionObservers.isEmpty {
+            let center = NotificationCenter.default
+            audioSessionObservers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    TraceFile.write("audio", "media services reset: restoring audio session")
+                    Self.ensureVideoAudioSession()
+                    _ = self
+                }
+            })
+            audioSessionObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                MainActor.assumeIsolated {
+                    guard let self, let rawType, let kind = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+                    switch kind {
+                    case .began:
+                        TraceFile.write("audio", "interruption began")
+                        self.player?.pause()
+                    case .ended:
+                        let opts = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+                        TraceFile.write("audio", "interruption ended (shouldResume: \(opts.contains(.shouldResume)))")
+                        if self.player != nil {
+                            Self.ensureVideoAudioSession()
+                            if opts.contains(.shouldResume), !self.isBackgrounded { self.player?.play() }
+                        }
+                    @unknown default:
+                        break
+                    }
+                }
+            })
+        }
+        #endif
+    }
+
+    /// Ensures the shared audio session is active in `.playback` /
+    /// `.moviePlayback` with multichannel enabled right before video playback
+    /// starts or resumes (recovering cleanly after Siri, calls, or route resets).
+    static func ensureVideoAudioSession() {
+        #if !os(macOS)
+        let audio = AVAudioSession.sharedInstance()
+        do {
+            try audio.setCategory(.playback, mode: .moviePlayback)
+            try audio.setSupportsMultichannelContent(true)
+            try audio.setActive(true)
+        } catch {
+            TraceFile.write("audio", "ensureVideoAudioSession failed: \(error.localizedDescription)")
+        }
         #endif
     }
 
@@ -908,6 +993,9 @@ final class AppModel {
                 decodedFrames: st.decodedFrames,
                 displayedFrames: st.displayedFrames,
                 droppedFrames: st.droppedFrames,
+                playedAudioBuffers: st.playedAudioBuffers,
+                lostAudioBuffers: st.lostAudioBuffers,
+                audioRoute: AudioSessionReport.sanitizedSummary(),
                 bitrateMbps: st.bitrateMbps,
                 stalls: st.stalls,
                 errorMessage: playbackError
@@ -915,7 +1003,9 @@ final class AppModel {
         } ?? playbackError.map {
             DiagnosticsReport.PlaybackSummary(
                 engine: "unknown", method: "unknown", video: "—", audio: "—",
-                decodedFrames: 0, displayedFrames: 0, droppedFrames: 0, bitrateMbps: nil, stalls: 0,
+                decodedFrames: 0, displayedFrames: 0, droppedFrames: 0,
+                playedAudioBuffers: nil, lostAudioBuffers: nil, audioRoute: AudioSessionReport.sanitizedSummary(),
+                bitrateMbps: nil, stalls: 0,
                 errorMessage: $0
             )
         }
@@ -1419,6 +1509,7 @@ final class AppModel {
             // burns WAN bandwidth and risks :start-paused stalls before Play is
             // even pressed (prewarmed PlaybackInfo is already cached above).
             guard plan.engine == .vlc, plan.url.isOnLocalNetwork else { self.preparing = nil; return }
+            Self.ensureVideoAudioSession()
             let engine = self.makeEngine(plan.engine)
             do { try await engine.load(plan, autoplay: false) } catch { engine.stop(); return }
             guard !Task.isCancelled, self.preparing?.itemId == id else { engine.stop(); return }
@@ -1452,5 +1543,28 @@ final class AppModel {
         guard request.resume, request.mediaSourceId == nil, request.audioIndex == nil, request.subtitleIndex == nil,
               let entry = prewarmed.removeValue(forKey: request.item.id), entry.1.duration(to: .now) < .seconds(60) else { return nil }
         return entry.0
+    }
+}
+
+/// Deterministic in-memory CloudKit sign-in store used only when launching
+/// UI tests with `-mock -mockOnboarding -mockCloudSignIn`.
+private actor MockLaunchCloudSignIns: CloudSignInStore {
+    private var entries: [CloudSignIn]
+    private(set) var lastError: String?
+
+    init(entry: CloudSignIn) { self.entries = [entry] }
+
+    func load() async -> [CloudSignIn]? { entries }
+
+    @discardableResult
+    func upsert(_ entry: CloudSignIn) async -> Bool {
+        entries = [entry] + entries.filter { $0.key != entry.key }
+        return true
+    }
+
+    @discardableResult
+    func remove(serverId: String, userId: String) async -> Bool {
+        entries.removeAll { $0.key == "\(serverId):\(userId)" }
+        return true
     }
 }

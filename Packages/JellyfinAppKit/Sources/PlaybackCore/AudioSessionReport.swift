@@ -54,7 +54,7 @@ public enum AudioSessionReport {
         parts.append("category \(s.category.rawValue) mode \(s.mode.rawValue) policy \(s.routeSharingPolicy.rawValue)")
         parts.append(String(format: "rate %.0f (preferred %.0f) buffer %.1f ms latency out %.1f ms",
                             s.sampleRate, s.preferredSampleRate, s.ioBufferDuration * 1000, s.outputLatency * 1000))
-        parts.append("channels \(s.outputNumberOfChannels)/\(s.maximumOutputNumberOfChannels)")
+        parts.append("channels \(s.outputNumberOfChannels)/\(s.maximumOutputNumberOfChannels) multichannel \(s.supportsMultichannelContent)")
         parts.append("other audio \(s.isOtherAudioPlaying) silence hint \(s.secondaryAudioShouldBeSilencedHint)")
         parts.append("prompt \(s.promptStyle.rawValue)")
         if #available(iOS 17.2, tvOS 17.2, *) { parts.append("rendering \(s.renderingMode.rawValue)") }
@@ -68,7 +68,28 @@ public enum AudioSessionReport {
         }
         return parts.joined(separator: " | ")
         #else
-        return "no audio session"
+        return "macOS system output (CoreAudio)"
+        #endif
+    }
+
+    /// PII-free audio route summary safe for remote `DiagnosticsReport` uploads
+    /// (contains port types, channels, latency, and sample rate — never speaker
+    /// names or hardware/Bluetooth UIDs).
+    @MainActor public static func sanitizedSummary() -> String {
+        #if os(tvOS) || os(iOS)
+        let s = AVAudioSession.sharedInstance()
+        let ports = s.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
+        return String(
+            format: "ports[%@] ch %d/%d mc:%@ rate %.0f lat %.0fms",
+            ports.isEmpty ? "none" : ports,
+            s.outputNumberOfChannels,
+            s.maximumOutputNumberOfChannels,
+            s.supportsMultichannelContent ? "on" : "off",
+            s.sampleRate,
+            s.outputLatency * 1000
+        )
+        #else
+        return "macOS system output (CoreAudio)"
         #endif
     }
 }

@@ -212,15 +212,17 @@ struct ChapterList: View {
     @FocusState private var focused: Int?
 
     var body: some View {
-        if scrolls {
-            ScrollView { rows.padding(.vertical, Space.s) }
-                .tvScrollClipDisabled()
-                .frame(maxHeight: NowPlayingMetrics.chaptersHeight, alignment: .top)
-                .defaultFocus($focused, current ?? 0)
-                .task { if let current { focused = current } }     // opened over the player: start on the chapter playing
-        } else {
-            rows
+        Group {
+            if scrolls {
+                ScrollView { rows.padding(.vertical, Space.s) }
+                    .tvScrollClipDisabled()
+                    .frame(maxHeight: NowPlayingMetrics.chaptersHeight, alignment: .top)
+                    .defaultFocus($focused, current ?? 0)
+            } else {
+                rows
+            }
         }
+        .task { if scrolls, let current { focused = current } }     // opened over the player: start on the chapter playing
     }
 
     private struct Entry: Identifiable { let id: Int; let chapter: Audiobook.Chapter }

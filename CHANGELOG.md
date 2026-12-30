@@ -5,6 +5,20 @@ newest release is first. `scripts/release.sh` won't upload a version that
 has no entry here, and the entry becomes the build's "What to Test" in
 TestFlight.
 
+## 0.9.2
+
+Eliminated audio glitching across HDMI, soundbars, AirPlay, Bluetooth, and remote streams, plus automatic failover when picking a previously-used server.
+
+Audio & remote playback
+- Switched VLCKit permanently to hardware audio clock pacing (`:clock-master=audio`) so audio no longer crackles, resamples, or drops out over eARC soundbars, AirPlay/Sonos, Bluetooth, or remote internet jitter.
+- Widened remote streaming buffers (3.5 s network cache + 12 MiB proxy buffer on Apple TV/Mac, 8 MiB on iPhone/iPad) so high-bitrate 4K HDR / E-AC-3 Atmos episodes play smoothly over residential internet links.
+- Added a real-time audio-glitch watchdog that monitors lost and silent audio buffers and automatically hands off to Apple's native AVPlayer HLS stream if a remote direct-play stream ever drops audio.
+- Fixed audio session initialization order so multichannel receiver/soundbar capabilities are detected accurately at launch, added recovery after Siri/call interruptions and media-service resets, avoided interrupting background audio when opening Bumper on iPhone/iPad, and fixed AirPlay/Sonos route changes resetting resume points to 0:00.
+
+Onboarding & diagnostics
+- Fixed timeouts when picking a "Used before" server while away from home: Bumper now probes all saved Local and Remote addresses automatically before opening sign-in.
+- Added Send Diagnostics directly on onboarding connection errors (with scrollable layouts on Apple TV, iPhone, iPad, and Mac), fixed Siri Remote focus on playback error overlays, and included anonymized audio buffer & route health in diagnostic snapshots.
+
 ## 0.9.1
 
 Fixed an infinite sign-in loop on new Apple TV and device installations when signing in automatically from iCloud.

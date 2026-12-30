@@ -511,4 +511,123 @@ struct RemoteChaosTests {
             isSeeking: true, softwareDecode: true, allowsRemoteFallback: true
         ) == .none)
     }
+
+    @Test func audioGlitchWatchdogCatchesBufferDropsAndSilentAudioOnce() {
+        // 1. Sustained audio buffer drops (>= 8 in 5 s) -> fallbackToTranscode once.
+        var dropDog = AudioGlitchWatchdog()
+        var action: AudioGlitchWatchdog.Action = .none
+        for sec in 1...6 {
+            action = dropDog.tick(
+                status: .playing, hasAudio: true, isMuted: false,
+                currentTime: .seconds(sec), playedAudioBuffers: sec * 20,
+                lostAudioBuffers: sec * 3, decodedFrames: sec * 24, bitrateMbps: 18.0,
+                isSeeking: false, allowsRemoteFallback: true
+            )
+            if action == .fallbackToTranscode { break }
+        }
+        #expect(action == .fallbackToTranscode)
+        // Must not fire repeatedly after already triggering once.
+        #expect(dropDog.tick(
+            status: .playing, hasAudio: true, isMuted: false,
+            currentTime: .seconds(10), playedAudioBuffers: 200,
+            lostAudioBuffers: 50, decodedFrames: 240, bitrateMbps: 18.0,
+            isSeeking: false, allowsRemoteFallback: true
+        ) == .none)
+
+        // 2. Complete silence (0 played audio buffers for 6 s after initial 3 s settle) -> fallbackToTranscode.
+        // Also verifies a resumed movie at 20:00 does NOT false-trigger during the initial buffer fill.
+        var silentDog = AudioGlitchWatchdog()
+        var silentAction: AudioGlitchWatchdog.Action = .none
+        for sec in 1...9 {
+            silentAction = silentDog.tick(
+                status: .playing, hasAudio: true, isMuted: false,
+                currentTime: .seconds(1200 + sec), playedAudioBuffers: 0,
+                lostAudioBuffers: 0, decodedFrames: sec * 24, bitrateMbps: 12.0,
+                isSeeking: false, allowsRemoteFallback: true
+            )
+            if sec < 9 { #expect(silentAction == .none) }
+        }
+        #expect(silentAction == .fallbackToTranscode)
+
+        // 3. Healthy audio (0 lost, played > 0) or muted playback never triggers.
+        var healthy = AudioGlitchWatchdog()
+        for sec in 1...12 {
+            #expect(healthy.tick(
+                status: .playing, hasAudio: true, isMuted: false,
+                currentTime: .seconds(sec), playedAudioBuffers: sec * 40,
+                lostAudioBuffers: 0, decodedFrames: sec * 24, bitrateMbps: 24.0,
+                isSeeking: false, allowsRemoteFallback: true
+            ) == .none)
+        }
+        var muted = AudioGlitchWatchdog()
+        for sec in 4...12 {
+            #expect(muted.tick(
+                status: .playing, hasAudio: true, isMuted: true,
+                currentTime: .seconds(sec), playedAudioBuffers: 0,
+                lostAudioBuffers: 20, decodedFrames: sec * 24, bitrateMbps: 24.0,
+                isSeeking: false, allowsRemoteFallback: true
+            ) == .none)
+        }
+    }
+
+    /// Multi-codec 5.1 audio health check over proxied HTTP on real `VLCEngine`:
+    /// verifies E-AC-3 5.1, AC-3 5.1, and FLAC 5.1 MKVs decode audio buffers
+    /// cleanly with zero audio buffer drops under `:clock-master=audio`.
+    @MainActor
+    @Test func realVLCEngineDecodesMultichannelAudioWithoutDrops() async throws {
+        Silence.on = true
+        let corpus = URL(filePath: "/tmp/bumper-chaos-media")
+        let fixtures: [(file: String, video: String, audio: String)] = [
+            ("hevc-eac3-51.mkv", "hevc", "eac3"),
+            ("h264-ac3-51.mkv", "h264", "ac3"),
+            ("hevc-flac-51.mkv", "hevc", "flac"),
+        ]
+        var checked = 0
+        for fixture in fixtures {
+            let fileURL = corpus.appending(path: fixture.file)
+            guard let clipData = try? Data(contentsOf: fileURL) else { continue }
+            checked += 1
+            let mediaServer = try ChaosMediaServer(payload: clipData, fault: .normal)
+            defer { mediaServer.stop() }
+
+            let engine = VLCEngine(subtitleStyle: VLCSubtitleStyle(.classic, scale: 1, font: .system))
+            #if os(macOS)
+            let hostWindow = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 320, height: 180),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            hostWindow.isReleasedWhenClosed = false
+            hostWindow.contentView = engine.videoView
+            defer { hostWindow.close() }
+            #endif
+            let item = BaseItem(id: "audio-\(fixture.audio)", name: fixture.file, kind: .movie)
+            let source = MediaSource(
+                id: "src-\(fixture.audio)",
+                container: "mkv",
+                mediaStreams: [
+                    MediaStream(index: 0, type: .video, codec: fixture.video),
+                    MediaStream(index: 1, type: .audio, codec: fixture.audio),
+                ]
+            )
+            let plan = PlaybackPlan(
+                item: item, mediaSource: source,
+                url: mediaServer.url(path: "/\(fixture.file)"),
+                engine: .vlc, method: .directPlay, playSessionId: "s-\(fixture.audio)",
+                startPosition: .zero, audioStreamIndex: 1, subtitleStreamIndex: nil,
+                reasons: ["audio-chaos"]
+            )
+            try await engine.load(plan, autoplay: true)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while (engine.stats.decodedAudioBuffers == 0 || engine.stats.decodedFrames == 0) && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(engine.stats.decodedAudioBuffers > 0, "\(fixture.file): expected audio decoded")
+            #expect(engine.stats.lostAudioBuffers == 0, "\(fixture.file): lost \(engine.stats.lostAudioBuffers) audio buffers")
+            engine.stop()
+        }
+        // Only assert if ffmpeg generated the synthetic corpus on this machine.
+        if FileManager.default.fileExists(atPath: corpus.appending(path: "hevc-eac3-51.mkv").path) {
+            #expect(checked == fixtures.count)
+        }
+    }
 }

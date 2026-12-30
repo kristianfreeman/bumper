@@ -21,11 +21,17 @@ The rules:
   raw-fallback-catch   no ad-hoc remote fallback `catch` checking `engine.kind == .vlc`
                        directly: route through RemoteFallbackPolicy so
                        CancellationError and stopped sessions are guarded
+  no-monotonic-clock   never pass `:clock-master=monotonic` to VLCKit: always
+                       pace video to the hardware audio clock (`:clock-master=audio`)
+                       so eARC/AirPlay/WAN jitter never glitches audio
   dead-end-error       every error EmptyState ("Can't …", "Session Expired", "Unable …")
                        in AppFeatures must provide a recovery action block `{ ... }`
+  branch-task          no SwiftUI `.task` attached inside a runtime `if`/`else`/`switch`
+                       branch in AppFeatures: mutating the branch's condition inside the
+                       task unmounts the view, self-cancels the task, and causes infinite
+                       flashing loops (own the task on the model or outer container)
   cloud-signin-task    never invoke `signInFromCloud()` from a SwiftUI `.task`
-                       modifier (swapping OnboardingView cancels the task and
-                       creates an infinite flashing loop); use `startCloudSignIn()`
+                       modifier; call `AppModel.startCloudSignIn()` instead
 
 One line can step outside a rule with its reason beside it:
     DispatchSemaphore(value: 0)   // runtime-lint: allow blocking-sync — why
@@ -61,6 +67,10 @@ RULES = {
     "raw-fallback-catch": (
         r"\bcatch\b[^\n]*\bengine\.kind\s*==\s*\.vlc\b",
         "ad-hoc remote fallback catch: route through RemoteFallbackPolicy so CancellationError/stopped sessions are never caught",
+    ),
+    "no-monotonic-clock": (
+        r"clock-master=monotonic",
+        "`:clock-master=monotonic` forces audio resampling/drops under soundbar/AirPlay/WAN latency: always use `:clock-master=audio`",
     ),
 }
 
@@ -99,6 +109,35 @@ def strip_comments_and_strings(line: str) -> str:
     return "".join(out)
 
 
+def strip_comments_only(line: str) -> str:
+    """Strip `//` comments while preserving string literals (for option-string rules)."""
+    out = []
+    in_str = False
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < len(line):
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < len(line) and line[i + 1] == "/":
+            break
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def scan() -> list[tuple[str, int, str, str]]:
     breaches: list[tuple[str, int, str, str]] = []
     for base in TARGETS:
@@ -113,35 +152,57 @@ def scan() -> list[tuple[str, int, str, str]]:
                 if allow_match:
                     allowed = {tok.strip() for tok in re.split(r"[,\s]+", allow_match.group(1)) if tok.strip()}
                 code = strip_comments_and_strings(raw)
+                code_with_strings = strip_comments_only(raw)
                 if not code.strip():
                     continue
                 for rule, (pattern, message) in RULES.items():
                     if rule in exempt or rule in allowed:
                         continue
-                    if re.search(pattern, code):
+                    haystack = code_with_strings if rule == "no-monotonic-clock" else code
+                    if re.search(pattern, haystack):
                         breaches.append((rel, lineno, rule, message))
-    # Check every AppFeatures screen for dead-end error EmptyStates (no action closure)
-    # and self-cancelling `.task { ... signInFromCloud() }` loops.
+    # Check every AppFeatures screen for:
+    # 1. dead-end error EmptyStates (no recovery action closure)
+    # 2. self-cancelling `.task` inside runtime `if`/`else`/`switch` branches (`branch-task`)
+    # 3. `signInFromCloud()` called inside any SwiftUI `.task` (`cloud-signin-task`)
     features_root = ROOT / "Packages/JellyfinAppKit/Sources/AppFeatures"
     error_empty_re = re.compile(r'EmptyState\(\s*"(?:Can[’\']t|Unable|Session Expired|Failed)')
     cloud_task_re = re.compile(r"\.task\b[^\n]*signInFromCloud\s*\(")
+    view_task_re = re.compile(r"(?:^|[\s\)\]}])\.task(?:\s*\(|\s*\{)")
+    branch_open_re = re.compile(r"^(?:\}\s*)?(?:else\s+if\b|else\b|if\b(?!\s*#available\b)|switch\b)")
     if features_root.exists():
         for path in sorted(features_root.rglob("*.swift")):
             rel = path.relative_to(ROOT / "Packages/JellyfinAppKit/Sources").as_posix()
             lines = path.read_text().splitlines()
+            brace_stack: list[str] = []
             for idx, raw in enumerate(lines):
+                allow_match = ALLOW_RE.search(raw)
+                allowed = (
+                    {tok.strip() for tok in re.split(r"[,\s]+", allow_match.group(1)) if tok.strip()}
+                    if allow_match
+                    else set()
+                )
                 code = strip_comments_and_strings(raw)
-                if cloud_task_re.search(code):
-                    if not (ALLOW_RE.search(raw) and "cloud-signin-task" in ALLOW_RE.search(raw).group(1)):
-                        breaches.append((rel, idx + 1, "cloud-signin-task", "signInFromCloud() inside a SwiftUI .task self-cancels when the view swaps; call AppModel.startCloudSignIn() instead"))
-                if not error_empty_re.search(raw):
-                    continue
-                if ALLOW_RE.search(raw) and "dead-end-error" in ALLOW_RE.search(raw).group(1):
-                    continue
-                # Look ahead across the EmptyState(...) call (up to 4 lines) for a trailing action closure `{`.
-                window = "\n".join(lines[idx : min(len(lines), idx + 4)])
-                if ") {" not in window and "){" not in window:
-                    breaches.append((rel, idx + 1, "dead-end-error", "error EmptyState has no recovery action closure `{ ... }`"))
+                stripped = code.strip()
+                if cloud_task_re.search(code) and "cloud-signin-task" not in allowed:
+                    breaches.append((rel, idx + 1, "cloud-signin-task", "signInFromCloud() inside a SwiftUI .task self-cancels when the view swaps; call AppModel.startCloudSignIn() instead"))
+                if view_task_re.search(code) and "branch" in brace_stack and "branch-task" not in allowed:
+                    breaches.append((rel, idx + 1, "branch-task", "SwiftUI .task inside a runtime if/else/switch branch can self-cancel and loop if it mutates branch state; move the task to the model or outer container"))
+                if error_empty_re.search(raw) and "dead-end-error" not in allowed:
+                    # Look ahead across the EmptyState(...) call (up to 4 lines) for a trailing action closure `{`.
+                    window = "\n".join(lines[idx : min(len(lines), idx + 4)])
+                    if ") {" not in window and "){" not in window:
+                        breaches.append((rel, idx + 1, "dead-end-error", "error EmptyState has no recovery action closure `{ ... }`"))
+                # Update brace stack after evaluating the line so `} else {` closes
+                # the previous branch before opening the next one.
+                if stripped and not stripped.startswith("#"):
+                    opens_branch = bool(branch_open_re.match(stripped))
+                    last_open_pos = code.rfind("{") if opens_branch else -1
+                    for pos, ch in enumerate(code):
+                        if ch == "{":
+                            brace_stack.append("branch" if pos == last_open_pos else "other")
+                        elif ch == "}" and brace_stack:
+                            brace_stack.pop()
     return breaches
 
 

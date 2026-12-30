@@ -14,6 +14,9 @@ public struct DiagnosticsReport: Codable, Sendable, Equatable {
         public var decodedFrames: Int
         public var displayedFrames: Int
         public var droppedFrames: Int
+        public var playedAudioBuffers: Int?
+        public var lostAudioBuffers: Int?
+        public var audioRoute: String?
         public var bitrateMbps: Double?
         public var stalls: Int
         public var errorMessage: String?
@@ -26,6 +29,9 @@ public struct DiagnosticsReport: Codable, Sendable, Equatable {
             decodedFrames: Int,
             displayedFrames: Int,
             droppedFrames: Int,
+            playedAudioBuffers: Int? = nil,
+            lostAudioBuffers: Int? = nil,
+            audioRoute: String? = nil,
             bitrateMbps: Double?,
             stalls: Int,
             errorMessage: String? = nil
@@ -37,6 +43,9 @@ public struct DiagnosticsReport: Codable, Sendable, Equatable {
             self.decodedFrames = decodedFrames
             self.displayedFrames = displayedFrames
             self.droppedFrames = droppedFrames
+            self.playedAudioBuffers = playedAudioBuffers
+            self.lostAudioBuffers = lostAudioBuffers
+            self.audioRoute = audioRoute
             self.bitrateMbps = bitrateMbps
             self.stalls = stalls
             self.errorMessage = errorMessage

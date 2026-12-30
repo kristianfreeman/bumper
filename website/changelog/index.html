@@ -20,6 +20,22 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-9-2">
+<h2 id="v0-9-2">0.9.2</h2>
+<p>Eliminated audio glitching across HDMI, soundbars, AirPlay, Bluetooth, and remote streams, plus automatic failover when picking a previously-used server.</p>
+<h3>Audio &amp; remote playback</h3>
+<ul>
+<li>Switched VLCKit permanently to hardware audio clock pacing (<code>:clock-master=audio</code>) so audio no longer crackles, resamples, or drops out over eARC soundbars, AirPlay/Sonos, Bluetooth, or remote internet jitter.</li>
+<li>Widened remote streaming buffers (3.5 s network cache + 12 MiB proxy buffer on Apple TV/Mac, 8 MiB on iPhone/iPad) so high-bitrate 4K HDR / E-AC-3 Atmos episodes play smoothly over residential internet links.</li>
+<li>Added a real-time audio-glitch watchdog that monitors lost and silent audio buffers and automatically hands off to Apple's native AVPlayer HLS stream if a remote direct-play stream ever drops audio.</li>
+<li>Fixed audio session initialization order so multichannel receiver/soundbar capabilities are detected accurately at launch, added recovery after Siri/call interruptions and media-service resets, avoided interrupting background audio when opening Bumper on iPhone/iPad, and fixed AirPlay/Sonos route changes resetting resume points to 0:00.</li>
+</ul>
+<h3>Onboarding &amp; diagnostics</h3>
+<ul>
+<li>Fixed timeouts when picking a "Used before" server while away from home: Bumper now probes all saved Local and Remote addresses automatically before opening sign-in.</li>
+<li>Added Send Diagnostics directly on onboarding connection errors (with scrollable layouts on Apple TV, iPhone, iPad, and Mac), fixed Siri Remote focus on playback error overlays, and included anonymized audio buffer &amp; route health in diagnostic snapshots.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-9-1">
 <h2 id="v0-9-1">0.9.1</h2>
 <p>Fixed an infinite sign-in loop on new Apple TV and device installations when signing in automatically from iCloud.</p>

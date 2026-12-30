@@ -7,7 +7,25 @@ is shared in `Packages/JellyfinAppKit`; the app targets (`App/` for the TV,
 ## Every change works the same on every platform
 
 The TV, iPhone, iPad and Mac apps are one app. A change made for one of them
-is made for all of them, in the same change:
+is made for all of them, in the same change.
+
+### Required feature workflow (Coordinator → Per-Platform Subagents → Coordinator Review)
+
+For every non-trivial feature or UI/behavior change, run a three-phase workflow
+so no platform is ever forgotten or left half-migrated:
+
+1. **Coordinator designs & lands the shared core**: design the feature, define
+   the shared `AppCore` / `DesignSystem` / `AppFeatures` contract, and write
+   explicit per-platform acceptance criteria (behavior, layout, settings,
+   entitlements, tests).
+2. **Dedicated subagent per platform (`tvOS`, `iOS / iPadOS`, `macOS`)**: spin
+   up one subagent per platform in parallel to implement and audit that
+   platform's shell, views, navigation/focus, Info.plist/entitlements,
+   typography/tokens, and platform-specific verification (build + tests/checks).
+3. **Coordinator reviews & integrates**: review every platform's diff side by
+   side for parity, verify `scripts/bumper lint`, `scripts/bumper test fast`,
+   `scripts/bumper build all`, and `scripts/bumper test crawler` (plus platform
+   UI tiers as needed) all pass before shipping.
 
 - Behaviour and features match everywhere. Where a platform needs its own
   form (the Mac's window toolbar, the TV's focus, a phone's narrower grid),
@@ -78,9 +96,25 @@ Remote playback and engine lifecycle are guarded the same way layout is:
 ## Adversarial UX & state invariants
 
 Happy-path tests miss real-world failures. Every screen, network path, or account
-change must satisfy these invariants (enforced by `runtime-lint.py` and
-`AppFeaturesTests/AdversarialStateTests.swift` inside `scripts/test.sh fast`):
+change must satisfy these invariants (enforced by `runtime-lint.py`,
+`AppFeaturesTests/RootLaunchMatrixTests.swift`, `AppFeaturesTests/ScreenMatrixTests.swift`,
+and `AppFeaturesTests/AdversarialStateTests.swift` inside `scripts/test.sh fast`):
 
+- **Every field bug must produce a class-level deterministic guard**: never just
+  patch one symptom. Pair every field fix with (1) a static invariant in
+  `runtime-lint.py` / `ui-lint.py` when expressible statically, (2) a state-matrix
+  or convergence test that exercises the real entry point (`RootView`) or engine,
+  and (3) a simulator UI test when focus or platform SwiftUI lifecycle is involved.
+- **No `.task` inside runtime conditional view branches (`branch-task` lint)**:
+  never attach SwiftUI `.task` directly to a view inside a runtime `if`/`else`/`switch`
+  branch (`runtime-lint.py` blocks it). Async workflows that transition screen,
+  auth, or app state must be owned by an `@Observable` model (`AppModel`, `*Model`)
+  or an outer container view that does not unmount when that state changes — so a
+  view swap can never self-cancel its own task into an infinite flashing loop.
+- **Always verify entry-point convergence through `RootView`**: launch, onboarding,
+  iCloud sign-in, failover, sign-out, and account-switching changes must pass
+  `RootLaunchMatrixTests.swift` (zero state oscillation, bounded I/O, actionable
+  escape hatches on every state) and `FocusCrawlerTests.testColdLaunchCloudSignInConvergesToHome`.
 - **No dead-end error states**: every error `EmptyState` (`Can't …`, `Session Expired`,
   `Unable …`) must offer an explicit recovery action (`Add Remote Address`,
   `Change Address`, `Sign In Again`, `Downloads`, `Close`, etc.) — enforced by
@@ -91,12 +125,13 @@ change must satisfy these invariants (enforced by `runtime-lint.py` and
   `ServerReachability` everywhere a server is reached (Home, foreground, network
   change, and `signInFromCloud`).
 - **Test failure & transition paths with fault injection**: use
-  `MockJellyfinProtocol.fault` (`.offline`, `.unauthorized`, `.serverError`, or
-  host-scoped LAN-down / remote-up) to test real screens under failure, session
-  expiry, and multi-account switches in `AdversarialStateTests.swift`.
+  `MockJellyfinProtocol.faultsByDeviceId` (`.offline`, `.unauthorized`,
+  `.serverError`, `.htmlProxyError`, `.delayed`, or host-scoped LAN-down /
+  remote-up) to test real screens under failure, session expiry, and multi-account
+  switches.
 - **Full-page focus traversal on tvOS**: any change to a scrollable tvOS page
   (Settings, Home, Library, Detail, Profile) must verify top-to-bottom focus
-  navigation without focus skips or traps.
+  navigation without focus skips or traps (`scripts/bumper test crawler`).
 
 ## Releases & TestFlight testing notes
 

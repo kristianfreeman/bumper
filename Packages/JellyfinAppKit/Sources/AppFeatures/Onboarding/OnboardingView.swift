@@ -95,27 +95,28 @@ private struct ServerRowFace: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: Space.xl) {
+        let iconBox = Layout.pick(tv: 72, mac: 48, pad: 52, phone: 44)
+        HStack(spacing: Layout.device == .phone ? Space.m : Space.xl) {
             Image(systemName: symbol)
-                .font(.system(size: 30, weight: .semibold))
-                .frame(width: 72, height: 72)
+                .font(.symbol)
+                .frame(width: iconBox, height: iconBox)
                 .background(focused ? Color.black.opacity(Dim.wash) : theme.primaryText.opacity(Dim.wash), in: .circle)
                 .foregroundStyle(focused ? .black : theme.primaryText)
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(name).font(.lineTitle)
-                Text(detail).font(.detailText).opacity(Dim.secondary)
+                Text(detail).font(.detailText).opacity(Dim.secondary).truncationMode(.middle)
             }
             .lineLimit(1)
-            Spacer(minLength: 20)
+            Spacer(minLength: Space.m)
             if busy {
                 ProgressView()
-            } else {
+            } else if Platform.isTV || Platform.isMac {
                 Image(systemName: "arrow.right").font(.symbol).opacity(focused ? 1 : 0)
             }
         }
         .foregroundStyle(focused ? .black : theme.primaryText)
-        .padding(.horizontal, Space.xl)
-        .padding(.vertical, Space.l)
+        .padding(.horizontal, Layout.device == .phone ? Space.l : Space.xl)
+        .padding(.vertical, Layout.device == .phone ? Space.m : Space.l)
         .frame(maxWidth: 820)
         .background(focused ? Color.white : theme.primaryText.opacity(Dim.wash), in: .rect(cornerRadius: Radius.large))
         .scaleEffect(focused ? 1.04 : 1)
@@ -135,6 +136,8 @@ struct ServerConnectView: View {
     @State private var typing = false
     @State private var error: String?
     @State private var connecting: String?
+    @State private var diagStatus: String?
+    @State private var sendingDiagnostics = false
 
     /// Found on the network and not already listed as used before.
     private var fresh: [DiscoveredServer] {
@@ -142,56 +145,75 @@ struct ServerConnectView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: Space.xxxl) {
-                OnboardingHeader(
-                    title: "Welcome to \(Brand.displayName)",
-                    lede: "\(Brand.displayName) plays straight from your Jellyfin server. It's usually right here on your network — pick it below."
-                )
-                VStack(alignment: .leading, spacing: Space.l) {
-                    if !app.accounts.servers.isEmpty {
-                        SectionLabel("Used before")
-                        ForEach(app.accounts.servers) { s in
-                            ServerRow(name: s.name, detail: s.url.absoluteString, symbol: "clock.arrow.circlepath", busy: false) { onConnected(s) }
-                                .accessibilityIdentifier("onboarding.server.\(s.id)")
+        ScrollView {
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: Platform.isTV ? Space.xxxl : Space.xl) {
+                    OnboardingHeader(
+                        title: "Welcome to \(Brand.displayName)",
+                        lede: "\(Brand.displayName) plays straight from your Jellyfin server. It's usually right here on your network — pick it below."
+                    )
+                    VStack(alignment: .leading, spacing: Space.l) {
+                        if !app.accounts.servers.isEmpty {
+                            SectionLabel("Used before")
+                            ForEach(app.accounts.servers) { s in
+                                let detail = s.allURLs.count > 1 ? "\(s.url.absoluteString) (+\(s.allURLs.count - 1) saved)" : s.url.absoluteString
+                                ServerRow(name: s.name, detail: detail, symbol: "clock.arrow.circlepath", busy: connecting == s.id) { connectSaved(s) }
+                                    .accessibilityIdentifier("onboarding.server.\(s.id)")
+                            }
+                        }
+                        SectionLabel("On your network")
+                            .accessibilityIdentifier("onboarding.network")
+                        ForEach(fresh) { d in
+                            ServerRow(name: d.name, detail: d.address, symbol: "server.rack", busy: connecting == d.address) { connect(d.address) }
+                                .accessibilityIdentifier("onboarding.server.\(d.id)")
+                        }
+                        if fresh.isEmpty {
+                            HStack(spacing: Space.l) {
+                                if !searched || discovered.isEmpty { ProgressView() }
+                                Text(searched ? "Still looking. If it's on another network, type its address." : "Looking…")
+                                    .font(.detailText).foregroundStyle(theme.secondaryText)
+                            }
+                            .frame(height: 72)
                         }
                     }
-                    SectionLabel("On your network")
-                        .accessibilityIdentifier("onboarding.network")
-                    ForEach(fresh) { d in
-                        ServerRow(name: d.name, detail: d.address, symbol: "server.rack", busy: connecting == d.address) { connect(d.address) }
-                            .accessibilityIdentifier("onboarding.server.\(d.id)")
-                    }
-                    if fresh.isEmpty {
-                        HStack(spacing: Space.l) {
-                            if !searched || discovered.isEmpty { ProgressView() }
-                            Text(searched ? "Still looking. If it's on another network, type its address." : "Looking…")
-                                .font(.detailText).foregroundStyle(theme.secondaryText)
+                    .tvFocusSection()
+                    HStack(spacing: Space.l) {
+                        Pill("Type an Address", systemImage: "keyboard", size: .small, alwaysShowsTitle: true) { typing = true }
+                            .accessibilityIdentifier("onboarding.address")
+                        if let onCancel {
+                            Pill("Cancel", systemImage: "xmark", size: .small, alwaysShowsTitle: true, action: onCancel)
+                                .accessibilityIdentifier("onboarding.cancel")
                         }
-                        .frame(height: 72)
+                        if connecting != nil
+                            && fresh.allSatisfy({ $0.address != connecting })
+                            && app.accounts.servers.allSatisfy({ $0.id != connecting }) {
+                            ProgressView()
+                        }
                     }
-                }
-                .tvFocusSection()
-                HStack(spacing: Space.l) {
-                    Pill("Type an Address", systemImage: "keyboard", size: .small, alwaysShowsTitle: true) { typing = true }
-                        .accessibilityIdentifier("onboarding.address")
-                    if let onCancel {
-                        Pill("Cancel", systemImage: "xmark", size: .small, alwaysShowsTitle: true, action: onCancel)
-                            .accessibilityIdentifier("onboarding.cancel")
+                    .tvFocusSection()
+                    if let error {
+                        VStack(alignment: .leading, spacing: Space.m) {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.detailText).foregroundStyle(.red)
+                                .frame(maxWidth: 820, alignment: .leading)
+                            Pill(sendingDiagnostics ? "Sending…" : "Send Diagnostics", systemImage: "ladybug", size: .small, alwaysShowsTitle: true) {
+                                sendDiagnostics(error)
+                            }
+                            .accessibilityIdentifier("onboarding.sendDiagnostics")
+                            if let diagStatus {
+                                Text(diagStatus).font(.smallText).foregroundStyle(theme.secondaryText)
+                            }
+                        }
+                        .tvFocusSection()
                     }
-                    if connecting != nil && fresh.allSatisfy({ $0.address != connecting }) { ProgressView() }
-                }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.detailText).foregroundStyle(.red)
-                        .frame(maxWidth: 820, alignment: .leading)
+                    Spacer(minLength: 0)
                 }
                 Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, Layout.horizontalMargin)
+            .padding(.top, Platform.isTV ? Space.huge : Space.xxl)
+            .padding(.bottom, Space.xxl)
         }
-        .padding(.horizontal, Layout.horizontalMargin)
-        .padding(.top, Space.huge)
         .alert("Server address", isPresented: $typing) {
             TextField("192.168.1.10:8096", text: $address)
                 .textContentType(.URL)
@@ -216,6 +238,53 @@ struct ServerConnectView: View {
         }
     }
 
+    /// Picks the best reachable address among all saved local/remote URLs
+    /// for a previously-used server before entering SignInView, so away-from-home
+    /// sign-in fails over automatically instead of timing out on a home LAN IP.
+    private func connectSaved(_ server: ServerRecord) {
+        guard connecting == nil else { return }
+        if server.allURLs.count <= 1 {
+            onConnected(server)
+            return
+        }
+        connecting = server.id
+        error = nil
+        diagStatus = nil
+        Task {
+            defer { connecting = nil }
+            let probeSession = app.accounts.makeProbeSession(timeout: 5)
+            defer { probeSession.finishTasksAndInvalidate() }
+            let info = app.accounts.clientInfo(forUser: nil)
+            if let hit = await ServerReachability.pickReachable(for: server, probe: { url in
+                let client = JellyfinClient(baseURL: url, clientInfo: info, session: probeSession)
+                return try? await client.publicSystemInfo()
+            }) {
+                var discovered = [hit.url]
+                if let localURL = ServerReachability.reportedLocalURL(from: hit.info) { discovered.append(localURL) }
+                let resolved = server.merging(addresses: discovered, active: hit.url)
+                app.accounts.upsert(server: resolved)
+                onConnected(resolved)
+            } else {
+                self.error = "Couldn't reach \(server.name) at any saved address. Try typing a remote address."
+            }
+        }
+    }
+
+    private func sendDiagnostics(_ message: String) {
+        guard !sendingDiagnostics else { return }
+        sendingDiagnostics = true
+        diagStatus = nil
+        Task {
+            defer { sendingDiagnostics = false }
+            do {
+                let code = try await app.sendDiagnostics(playbackError: "Onboarding: \(message)")
+                diagStatus = "Sent · Code \(code)"
+            } catch {
+                diagStatus = error.localizedDescription
+            }
+        }
+    }
+
     private func connect(_ raw: String) {
         guard connecting == nil, let url = ServerRecord.normalizeAddress(raw) else {
             if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { error = JellyfinError.invalidURL.localizedDescription }
@@ -223,6 +292,7 @@ struct ServerConnectView: View {
         }
         connecting = raw
         error = nil
+        diagStatus = nil
         Task {
             defer { connecting = nil }
             do {

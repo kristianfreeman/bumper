@@ -87,4 +87,15 @@ final class FocusCrawlerTests: XCTestCase {
         XCTAssertTrue(report.visited.contains { $0.contains("setting.rate") || $0.contains("setting.smart") }, "skipped Audiobooks: \(path)")
         XCTAssertTrue(report.visited.contains { $0.contains("setting.profile") || $0.contains("setting.capabilities") || $0.contains("setting.hud") }, "never reached About: \(path)")
     }
+
+    /// Cold-launch end-to-end check through `AppRoot -> RootView -> cloudSignIn -> MainTabView`
+    /// on the real Apple TV Simulator to guarantee new devices on an existing
+    /// iCloud account converge to Home without an onboarding/cloud-sign-in loop.
+    func testColdLaunchCloudSignInConvergesToHome() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-mock", "-mockOnboarding", "-mockCloudSignIn", "-reset"]
+        app.launch()
+        XCTAssertTrue(app.buttons["card.resume.movie-0001"].exists(within: 12), "Cold-launch iCloud sign-in did not converge to Home")
+        XCTAssertFalse(app.descendants(matching: .any)["onboarding.cloudSignIn"].exists, "Still stuck on iCloud sign-in screen")
+    }
 }

@@ -37,6 +37,7 @@ public final class VLCEngine: PlayerEngine {
     @ObservationIgnored public private(set) var lastSeekFrameAt: ContinuousClock.Instant?
 
     public var playheadNow: Duration { Self.duration(player?.time) ?? currentTime }
+    public var isSeeking: Bool { seekTarget != nil }
     public var videoView: PlatformView { surface }
     #if os(iOS)
     public var pictureInPicture: PictureInPicture? { floating.pip }
@@ -87,13 +88,10 @@ public final class VLCEngine: PlayerEngine {
     /// The hardware decoder gave nothing for this item: decode it in software
     /// from here on (see `watchDecoder`).
     @ObservationIgnored private var softwareDecode = false
-    /// The clock follows the audio output (AirPlay, Bluetooth), not the
-    /// system clock: see `load`.
-    @ObservationIgnored private var followsAudio = false
-    /// The speakers' delay when the item opened, and whether the picture's
-    /// clock has been set again for the one they turned out to have.
+    /// The speakers' delay when the item opened (updated on every route
+    /// latency shift so bidirectional switches — HDMI ↔ AirPlay/Bluetooth —
+    /// always resync cleanly).
     @ObservationIgnored private var openedLatency: TimeInterval = 0
-    @ObservationIgnored private var resynced = false
     /// Opened held (`:start-paused`, prepared ahead of Play).
     @ObservationIgnored private var openedHeld = false
     @ObservationIgnored private var routeObservers: [any NSObjectProtocol] = []
@@ -161,34 +159,23 @@ public final class VLCEngine: PlayerEngine {
         }
     }
 
-    /// Where the sound goes, read while it plays (only then is it true): the
-    /// sound moved to (or off) AirPlay or Bluetooth, or turned out to be
-    /// there all along. Kept for the next item; if the clock it needs
-    /// changed, the item again from where it is (about a second).
+    /// Where the sound goes, read while it plays (only then is it true): when
+    /// output latency jumps significantly after opening (in either direction:
+    /// HDMI ↔ AirPlay/Sonos/Bluetooth) or after a held start on delayed
+    /// speakers, one seek at the current resume-safe position realigns the
+    /// picture clock without tearing down the stream.
     private func audioRouteChanged() {
         guard status == .playing else { return }
-        let delayed = AudioRoute.isDelayed
-        AudioRoute.lastPlayedDelayed = delayed
-        guard delayed != followsAudio, plan != nil else {
-            // The same clock, but AirPlay's delay only shows once sound plays
-            // (it reads as HDMI's before): the picture waits on a clock set for
-            // the old delay and drops nearly every frame, black until a seek.
-            // One seek where it is sets the clock again.
-            // Opened held (got ready ahead of Play) on the delayed speakers, the
-            // same: the audio starts two seconds behind a clock that ran on,
-            // and nearly every frame was dropped with no sound — once a seek.
-            if delayed, followsAudio, !resynced, abs(AudioRoute.outputLatency - openedLatency) > 0.25 || openedHeld {
-                resynced = true
-                let at = currentTime
-                TraceFile.write("vlc", (openedHeld ? "got ready ahead on delayed speakers" : "audio delay \(Int(openedLatency * 1000)) → \(Int(AudioRoute.outputLatency * 1000)) ms since opening") + ": the picture's clock set again at \(Int(at.seconds)) s")
-                Task { [weak self] in await self?.seek(to: at) }
-            }
-            return
-        }
-        let resume = status == .playing
+        let nowLatency = AudioRoute.outputLatency
+        let latencyShifted = abs(nowLatency - openedLatency) > 0.25
+        let needsHeldResync = openedHeld && AudioRoute.isDelayed
+        guard latencyShifted || needsHeldResync else { return }
+        let previousLatency = openedLatency
+        openedLatency = nowLatency
+        openedHeld = false
         let at = max(currentTime, startTarget ?? .zero)
-        TraceFile.write("vlc", "audio now to \(AudioRoute.description): again from \(Int(at.seconds)) s with the clock \(delayed ? "following the audio" : "on the system clock")")
-        reopen(at: at, autoplay: resume)
+        TraceFile.write("vlc", (needsHeldResync ? "got ready ahead on delayed speakers" : "audio delay \(Int(previousLatency * 1000)) → \(Int(nowLatency * 1000)) ms since opening") + ": the picture's clock set again at \(Int(at.seconds)) s")
+        Task { [weak self] in await self?.seek(to: at) }
     }
 
     /// The item again from `at`, on a new connection. The stop this makes
@@ -318,37 +305,33 @@ public final class VLCEngine: PlayerEngine {
         if let index = plan.audioStreamIndex, let n = audioOrder(of: index) { media.addOption(":audio-track=\(n)") }
         media.addOption(":sub-track=-1")
         // Half a second ahead is plenty on the home network. Over the internet
-        // the URLSession proxy buffers up to 8 MiB ahead of VLC, so 1.5 s of
-        // PTS caching starts twice as fast as 3 s while still absorbing jitter.
-        media.addOption(":network-caching=\(remote ? 1500 : 500)")
+        // give VLC 3.5 s of PTS caching (on top of the proxy's 12 MiB buffer)
+        // so high-bitrate 4K HDR / E-AC-3 Atmos streams absorb residential WAN
+        // jitter without starving the audio output.
+        media.addOption(":network-caching=\(remote ? 3500 : 500)")
         // Auto-reconnect on unexpected EOF mid-stream over WAN (Range resume).
         if remote { media.addOption(":http-reconnect") }
-        // The clock runs on the system clock, not the audio output: after a
-        // seek VLC otherwise waits ~1 s for the audio output to restart before
-        // the picture moves (measured on an Apple TV 4K: ±10 s skip 1.9 s →
-        // 0.76 s). VLC keeps sync by resampling audio slightly when needed.
-        // Not over AirPlay or Bluetooth: they hold back a second or two of
-        // audio, far past what resampling covers, and VLC threw the late
-        // audio away again and again (sound cutting on and off to a Sonos).
-        // There the clock follows the audio output, and the picture waits for it.
-        followsAudio = AudioRoute.isDelayed || AudioRoute.lastPlayedDelayed
+        // Always pace video to the hardware audio clock (`:clock-master=audio`,
+        // VLC 4's native default). Forcing `:clock-master=monotonic` causes
+        // continuous audio resampling and buffer drops over eARC soundbars,
+        // AirPlay/Sonos (which tvOS often reports as HDMI 80 ms), Bluetooth,
+        // and WAN jitter.
         openedLatency = AudioRoute.outputLatency
-        resynced = false
         openedHeld = !autoplay
-        media.addOption(followsAudio ? ":clock-master=audio" : ":clock-master=monotonic")
-        TraceFile.write("vlc", "audio to \(AudioRoute.description); clock \(followsAudio ? (AudioRoute.isDelayed ? "follows the audio" : "follows the audio (delayed when sound last played)") : "system")")
+        media.addOption(":clock-master=audio")
+        TraceFile.write("vlc", "audio to \(AudioRoute.description); clock audio; caching \(remote ? 3500 : 500) ms")
         AudioSessionReport.write("opening")
         // Read ahead further and treat forward seeks within it as reads, not
-        // new HTTP requests: ±10 s skips 0.96 → 0.70 s on an Apple TV 4K.
-        // Over the internet, keep VLC's own prefetch modest (16 MiB on top of
-        // the proxy's 8 MiB read-ahead) and issue Range requests promptly for
-        // forward seeks past 512 KiB (reusing URLSession's warm connection).
+        // new HTTP requests. Scale prefetch slightly down on iOS to preserve
+        // memory headroom alongside VideoToolbox / ASS subtitles on 3–4 GB phones.
         #if os(iOS)
         let lanPrefetchKiB = 32768                               // 32 MiB on phone/iPad
+        let remotePrefetchKiB = 16384                            // 16 MiB remote on phone/iPad
         #else
         let lanPrefetchKiB = 65536                               // 64 MiB on TV/Mac
+        let remotePrefetchKiB = 24576                            // 24 MiB remote on TV/Mac
         #endif
-        media.addOption(":prefetch-buffer-size=\(remote ? 16384 : lanPrefetchKiB)")
+        media.addOption(":prefetch-buffer-size=\(remote ? remotePrefetchKiB : lanPrefetchKiB)")
         media.addOption(":prefetch-seek-threshold=\(remote ? 524288 : 16777216)")
         // MKV: seek with the file's Cues. VLC's default MKV demuxer treats
         // them as unconfirmed and, over HTTP (no fast seek to check them),
@@ -829,17 +812,24 @@ public final class VLCEngine: PlayerEngine {
         statsTask?.cancel()
         statsTask = Task { [weak self] in
             var tick = 0
-            var last: (decoded: Int, lost: Int, late: Int, shown: Int) = (0, 0, 0, 0)
+            var last: (decoded: Int, lost: Int, late: Int, shown: Int, audioPlayed: Int, audioLost: Int) = (0, 0, 0, 0, 0, 0)
+            var prevAudioLost = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, let player = self.player, let media = player.media else { return }
                 let s = media.statistics
                 tick += 1
-                // Every few seconds in the trace (10 by default): frames decoded, shown, dropped and late
-                // over that time ("laggy" on a real TV is one of these).
+                let audioDecoded = Int(s.decodedAudio)
+                let audioPlayed = Int(s.playedAudioBuffers)
+                let audioLost = Int(s.lostAudioBuffers)
+                if audioLost > prevAudioLost {
+                    TraceFile.write("audio", "VLC lost \(audioLost - prevAudioLost) audio buffer(s) (total \(audioLost) lost, \(audioPlayed) played, route: \(AudioRoute.description))")
+                    prevAudioLost = audioLost
+                }
+                // Every few seconds in the trace (10 by default): video + audio health.
                 if tick % TraceFile.statsWindow == 0 {
-                    let now = (decoded: Int(s.decodedVideo), lost: Int(s.lostPictures), late: Int(s.latePictures), shown: Int(s.displayedPictures))
-                    TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(player.rate)")
+                    let now = (decoded: Int(s.decodedVideo), lost: Int(s.lostPictures), late: Int(s.latePictures), shown: Int(s.displayedPictures), audioPlayed: audioPlayed, audioLost: audioLost)
+                    TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; audio \(now.audioPlayed - last.audioPlayed) played, \(now.audioLost - last.audioLost) lost; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(player.rate)")
                     last = now
                 }
                 self.watchDecoder(decoded: Int(s.decodedVideo), displayed: Int(s.displayedPictures), bitrate: Double(s.demuxBitrate) * 8)
@@ -847,6 +837,9 @@ public final class VLCEngine: PlayerEngine {
                 Metrics.shared.record(.droppedFrames, value: Double(s.lostPictures))
                 self.stats.decodedFrames = Int(s.decodedVideo)
                 self.stats.displayedFrames = Int(s.displayedPictures)
+                self.stats.decodedAudioBuffers = audioDecoded
+                self.stats.playedAudioBuffers = audioPlayed
+                self.stats.lostAudioBuffers = audioLost
                 if s.demuxBitrate > 0 { self.stats.bitrateMbps = Double(s.demuxBitrate) * 8 }     // bytes/µs → Mb/s
             }
         }

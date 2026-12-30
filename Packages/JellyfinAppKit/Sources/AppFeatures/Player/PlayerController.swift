@@ -116,6 +116,7 @@ final class PlayerController {
         guard let session = app.session else { return }
         if !request.quiet { app.player = self }
         ThemeMusic.shared.stop(fadeOut: .milliseconds(300))
+        AppModel.ensureVideoAudioSession()
         let client = session.client
         // Request the TV mode switch immediately from what we already know.
         if !app.settings.matchContent { TraceFile.write("display", "matching is off in the app's settings") }
@@ -350,6 +351,7 @@ final class PlayerController {
         loop = Task { [weak self] in
             var tick = 0
             var blackScreenTicks = 0
+            var audioWatchdog = AudioGlitchWatchdog()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, let engine = self.engine else { return }
@@ -360,33 +362,85 @@ final class PlayerController {
                     let paused = engine.status == .paused
                     Task { await reporter.progress(position: now, paused: paused) }
                 }
-                // Runtime black-screen watchdog (remote VLC direct play): if the
-                // playhead is advancing past 10 s with 0 displayed frames even
-                // after VLC's own software-decode retry, fall back to server HLS.
+                // Runtime black-screen & audio-glitch watchdogs (remote VLC direct play):
+                // if video displays 0 frames OR audio buffers drop/stall persistently,
+                // seamlessly hand off at `now` to Apple's native AVPlayer HLS path.
                 if tick % 4 == 0, engine.kind == .vlc, let plan = self.plan,
                    plan.method == .directPlay, !plan.url.isOnLocalNetwork,
-                   plan.mediaSource.videoStream != nil, !self.fellBackToTranscode,
-                   self.app.planner.allowsTranscoding, engine.status == .playing,
-                   self.inFlightSeek == nil, now >= .seconds(4),
-                   engine.stats.displayedFrames == 0,
-                   (engine.stats.decodedFrames > 0 || (engine.stats.bitrateMbps ?? 0) >= 0.2) {
-                    blackScreenTicks += 1
-                    if blackScreenTicks >= 10, let client = self.client {
+                   !self.fellBackToTranscode, self.app.planner.allowsTranscoding {
+                    let hasVideo = plan.mediaSource.videoStream != nil
+                    let hasAudio = !plan.mediaSource.audioStreams.isEmpty
+                    var fallbackReason: String?
+
+                    if hasVideo, engine.status == .playing, self.inFlightSeek == nil,
+                       now >= .seconds(4), engine.stats.displayedFrames == 0,
+                       (engine.stats.decodedFrames > 0 || (engine.stats.bitrateMbps ?? 0) >= 0.2) {
+                        blackScreenTicks += 1
+                        if blackScreenTicks >= 10 {
+                            blackScreenTicks = 0
+                            fallbackReason = "Black-screen watchdog: 0 displayed frames on remote VLC"
+                        }
+                    } else if engine.stats.displayedFrames > 0 {
                         blackScreenTicks = 0
-                        TraceFile.write("player", "black-screen watchdog: \(Int(now.seconds))s playing with 0 displayed frames (\(engine.stats.decodedFrames) decoded) — falling back to server HLS")
+                    }
+
+                    if fallbackReason == nil {
+                        #if os(macOS)
+                        let checkSilent = false
+                        #else
+                        let checkSilent = true
+                        #endif
+                        let audioAction = audioWatchdog.tick(
+                            status: engine.status,
+                            hasAudio: hasAudio,
+                            isMuted: Silence.on,
+                            currentTime: now,
+                            playedAudioBuffers: engine.stats.playedAudioBuffers,
+                            lostAudioBuffers: engine.stats.lostAudioBuffers,
+                            decodedFrames: engine.stats.decodedFrames,
+                            bitrateMbps: engine.stats.bitrateMbps ?? 0,
+                            isSeeking: self.inFlightSeek != nil || engine.isSeeking,
+                            allowsRemoteFallback: true,
+                            checkSilentAudio: checkSilent
+                        )
+                        if audioAction == .fallbackToTranscode {
+                            fallbackReason = "Audio-glitch watchdog: \(engine.stats.lostAudioBuffers) lost / \(engine.stats.playedAudioBuffers) played audio buffers on remote VLC"
+                        }
+                    }
+
+                    if let reason = fallbackReason, let client = self.client {
+                        TraceFile.write("player", "\(reason) at \(Int(now.seconds))s — falling back to server HLS")
                         if let hlsPlan = try? await self.app.planner.planTranscode(
                             item: plan.item, client: client, startPosition: now,
                             mediaSourceId: plan.mediaSource.id, audioIndex: plan.audioStreamIndex,
                             subtitleIndex: plan.subtitleStreamIndex,
-                            reason: "Black-screen watchdog: 0 displayed frames on remote VLC"
+                            reason: reason
                         ), self.phase != .finished, !Task.isCancelled {
+                            let activeSub = self.selectedSubtitle
                             engine.stop()
+                            AppModel.ensureVideoAudioSession()
                             let native = self.app.makeEngine(.native)
                             self.plan = hlsPlan
                             self.engine = native
                             self.fellBackToTranscode = true
-                            try? await native.load(hlsPlan, autoplay: true)
-                            self.attachPictureInPicture(native)
+                            self.engineLoadedAt = .now
+                            audioWatchdog.reset()
+                            do {
+                                try await native.load(hlsPlan, autoplay: true)
+                                guard self.phase != .finished, !Task.isCancelled else {
+                                    native.stop()
+                                    return
+                                }
+                                self.attachPictureInPicture(native)
+                                if let activeSub, hlsPlan.mediaSource.subtitleStreams.contains(where: { $0.index == activeSub }) {
+                                    await self.selectSubtitle(activeSub)
+                                }
+                            } catch {
+                                native.stop()
+                                guard self.phase != .finished, !Task.isCancelled else { return }
+                                self.phase = .failed(error.localizedDescription)
+                                return
+                            }
                             continue
                         }
                     }
@@ -1137,6 +1191,7 @@ extension PlayerController: TransportTarget {
 
     func play() {
         guard !app.isBackgrounded else { return }
+        AppModel.ensureVideoAudioSession()
         engine?.play()
         reportState()
     }

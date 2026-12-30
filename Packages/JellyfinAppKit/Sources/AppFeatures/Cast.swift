@@ -265,14 +265,15 @@ struct CastNoticeBanner: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("cast.notice")
                 .gesture(DragGesture().onEnded { if $0.translation.height < -10 { cast.notice = nil } })
-                .task(id: notice.id) {
-                    try? await Task.sleep(for: .seconds(3.5))
-                    if cast.notice?.id == notice.id { cast.notice = nil }
-                }
             }
             Spacer()
         }
         .animation(Motion.change, value: cast.notice)
+        .task(id: cast.notice?.id) {
+            guard let id = cast.notice?.id else { return }
+            try? await Task.sleep(for: .seconds(3.5))
+            if cast.notice?.id == id { cast.notice = nil }
+        }
     }
 }
 

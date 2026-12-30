@@ -196,3 +196,88 @@ public struct BlackScreenWatchdog: Sendable, Equatable {
         return .none
     }
 }
+
+/// Pure, deterministic 1 Hz watchdog that detects sustained audio buffer drops
+/// (crackling / cutting in and out) or silent audio stalls on remote VLC direct
+/// play and recommends seamless hand-off to Apple's native AVPlayer HLS path.
+public struct AudioGlitchWatchdog: Sendable, Equatable {
+    public enum Action: Sendable, Equatable {
+        case none
+        case fallbackToTranscode
+    }
+
+    private var lastLostAudio = 0
+    private var recentLosses: [Int] = []
+    private var playingSeconds = 0
+    private var silentSeconds = 0
+    private var triggeredFallback = false
+
+    public init() {}
+
+    public mutating func reset() {
+        lastLostAudio = 0
+        recentLosses.removeAll()
+        playingSeconds = 0
+        silentSeconds = 0
+        triggeredFallback = false
+    }
+
+    /// Call once per second while playback is active. Uses elapsed playing
+    /// seconds (not media timestamp `currentTime`) so resumed playback at e.g.
+    /// 20:00 never false-triggers while the initial WAN buffer is still filling.
+    public mutating func tick(
+        status: PlaybackStatus,
+        hasAudio: Bool,
+        isMuted: Bool,
+        currentTime: Duration,
+        playedAudioBuffers: Int,
+        lostAudioBuffers: Int,
+        decodedFrames: Int,
+        bitrateMbps: Double,
+        isSeeking: Bool,
+        allowsRemoteFallback: Bool,
+        checkSilentAudio: Bool = true
+    ) -> Action {
+        guard status == .playing, hasAudio, !isMuted, !isSeeking else {
+            lastLostAudio = lostAudioBuffers
+            recentLosses.removeAll()
+            playingSeconds = 0
+            silentSeconds = 0
+            return .none
+        }
+
+        playingSeconds += 1
+        let deltaLost = max(0, lostAudioBuffers - lastLostAudio)
+        lastLostAudio = lostAudioBuffers
+        recentLosses.append(deltaLost)
+        if recentLosses.count > 5 { recentLosses.removeFirst() }
+
+        let windowLost = recentLosses.reduce(0, +)
+        // Case 1: Sustained audio buffer drops (>= 8 lost buffers in a 5 s window
+        // after playback has settled for at least 3 elapsed seconds).
+        if playingSeconds >= 3, windowLost >= 8 {
+            if allowsRemoteFallback && !triggeredFallback {
+                triggeredFallback = true
+                recentLosses.removeAll()
+                return .fallbackToTranscode
+            }
+        }
+
+        // Case 2: Complete audio silence while playback clock & data advance
+        // (after at least 4 elapsed seconds so initial WAN caching finishes first).
+        if checkSilentAudio && playedAudioBuffers == 0 && playingSeconds >= 4 && (decodedFrames > 0 || bitrateMbps >= 0.2) {
+            silentSeconds += 1
+            if silentSeconds >= 6 {
+                silentSeconds = 0
+                if allowsRemoteFallback && !triggeredFallback {
+                    triggeredFallback = true
+                    return .fallbackToTranscode
+                }
+            }
+        } else {
+            silentSeconds = 0
+        }
+
+        return .none
+    }
+}

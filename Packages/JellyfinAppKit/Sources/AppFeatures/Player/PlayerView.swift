@@ -117,10 +117,15 @@ struct PlayerView: View {
                 .modifier(split.picture)
             // The video's focus target (a sibling of the panels, so left/right
             // in a panel move focus, not the video). Presses and swipes on it
-            // are read by RemoteGestures.
+            // are read by RemoteGestures. Disable when a failure EmptyState is
+            // showing so Siri Remote focus lands on Close / Send Diagnostics.
+            let hasFailure: Bool = {
+                if case .failed? = controller?.phase { return true }
+                return false
+            }()
             Color.clear
                 .contentShape(.rect)
-                .focusable(openPanel == nil)
+                .focusable(openPanel == nil && !hasFailure)
                 .focused($focus, equals: .surface)
                 .modifier(split.picture)
                 .accessibilityIdentifier("player.surface")
@@ -135,7 +140,7 @@ struct PlayerView: View {
                 })
                 #endif
             if let controller {
-                RemoteGestures(transport: controller.transport, active: focus == .surface && openPanel == nil,
+                RemoteGestures(transport: controller.transport, active: focus == .surface && openPanel == nil && !hasFailure,
                                // Select with the controls down brings them up (playing on);
                                // with them up, it plays and pauses.
                                showsControls: { if chromeVisible { return false }; showChrome(); return true },
@@ -677,19 +682,22 @@ struct EngineStatsView: View {
             Text("\(stats.engineName) · \(stats.method)").font(.labelText.bold())
             Text("Video: \(stats.video)").font(.fineText)
             Text("Audio: \(stats.audio)").font(.fineText)
-            HStack(spacing: Space.xl) {
+            HStack(spacing: Space.l) {
                 if let mbps = stats.bitrateMbps { Text("\(mbps.formatted(.number.precision(.fractionLength(1)))) Mb/s") }
-                Text("buffer \(Int(stats.bufferedSeconds))s")
-                Text("dropped \(stats.droppedFrames)")
+                Text("buf \(Int(stats.bufferedSeconds))s")
+                Text("drop \(stats.droppedFrames)")
+                if stats.lostAudioBuffers > 0 { Text("aud \(stats.lostAudioBuffers)") }
                 Text("stalls \(stats.stalls)")
             }
             .font(.fineText.monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             if !stats.notes.isEmpty {
                 Text("Why: " + stats.notes.joined(separator: "; ")).font(.fineText).foregroundStyle(.secondary)
             }
         }
-        .padding(Space.xl)
+        .padding(Layout.device == .phone ? Space.m : Space.xl)
         .overVideoPanel(cornerRadius: Radius.medium)
-        .frame(maxWidth: 900, alignment: .leading)
+        .frame(maxWidth: Layout.pick(tv: 900, mac: 480, pad: 520, phone: 360), alignment: .leading)
     }
 }

@@ -95,6 +95,9 @@ public struct EngineStats: Sendable, Equatable {
     public var droppedFrames: Int = 0
     public var decodedFrames: Int = 0
     public var displayedFrames: Int = 0
+    public var decodedAudioBuffers: Int = 0
+    public var playedAudioBuffers: Int = 0
+    public var lostAudioBuffers: Int = 0
     public var stalls: Int = 0
     public var notes: [String] = []
 
@@ -112,6 +115,9 @@ public protocol PlayerEngine: AnyObject, Observable {
     /// The playhead read from the backend right now (`currentTime` is only
     /// refreshed a few times a second).
     var playheadNow: Duration { get }
+    /// True while the engine itself has an in-flight seek (including internal
+    /// route-change clock resyncs), so watchdogs pause during seeks.
+    var isSeeking: Bool { get }
     var duration: Duration? { get }
     var rate: Float { get }
     var audioTracks: [MediaTrack] { get }
@@ -164,6 +170,7 @@ public protocol PlayerEngine: AnyObject, Observable {
 }
 
 extension PlayerEngine {
+    public var isSeeking: Bool { false }
     public func load(_ plan: PlaybackPlan) async throws { try await load(plan, autoplay: true) }
 }
 

@@ -51,11 +51,19 @@ final class SeekHeadProxy: @unchecked Sendable {
     private var activeRelays: [String: [ObjectIdentifier: Relay]] = [:]
     private static let maxRegisteredFiles = 64
 
+    #if os(iOS)
+    private static let defaultHighWater = 8 << 20
+    private static let defaultLowWater = 4 << 20
+    #else
+    private static let defaultHighWater = 12 << 20
+    private static let defaultLowWater = 6 << 20
+    #endif
+
     init(
         headerTimeout: TimeInterval = 20,
         requestTimeout: TimeInterval = 300,
-        highWater: Int = 4 << 20,
-        lowWater: Int = 1 << 20
+        highWater: Int = SeekHeadProxy.defaultHighWater,
+        lowWater: Int = SeekHeadProxy.defaultLowWater
     ) {
         self.headerTimeout = headerTimeout
         self.requestTimeout = requestTimeout
