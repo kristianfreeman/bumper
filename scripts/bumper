@@ -245,13 +245,22 @@ except Exception: pass' 2>/dev/null || true)
   git-release)
     version="${1:?Usage: scripts/bumper git-release <version> [subject]}"
     subject="${2:-Release ${version}}"
+    tag="v${version}"
+    if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+      echo "Error: tag ${tag} already exists locally (refusing to overwrite)" >&2
+      exit 1
+    fi
+    if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+      echo "Error: tag ${tag} already exists on origin (refusing to force-push)" >&2
+      exit 1
+    fi
     git add -A
     if ! git diff --cached --quiet; then
       git commit -m "$subject"
     fi
-    git tag -f "v${version}"
+    git tag "${tag}"
     git push origin main
-    git push -f origin "v${version}"
+    git push origin "${tag}"
     ;;
 
   help|--help|-h|*)
