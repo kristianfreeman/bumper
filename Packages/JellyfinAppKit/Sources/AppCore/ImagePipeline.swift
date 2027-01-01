@@ -62,6 +62,9 @@ public final class ImagePipeline: Sendable {
     }
     private let inflight = Mutex<(next: UInt64, flights: [String: Flight])>((0, [:]))
     private let session = Mutex<URLSession>(ImagePipeline.makeSession(protocolClasses: []))
+    #if canImport(UIKit)
+    nonisolated(unsafe) private var memoryWarningObserver: (any NSObjectProtocol)?
+    #endif
 
     #if os(macOS)
     public static let defaultMemoryLimitBytes = 192 * 1024 * 1024
@@ -73,9 +76,20 @@ public final class ImagePipeline: Sendable {
         memory = MemoryCache(costLimit: memoryLimitBytes)
         disk = DiskCache(name: "images", limitBytes: diskLimitBytes)
         #if canImport(UIKit)
-        let cache = memory
-        _ = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
-            cache.removeAll()
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.purgeMemory()
+        }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+        if let observer = unsafe memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
         #endif
     }
@@ -151,6 +165,12 @@ public final class ImagePipeline: Sendable {
         for request in requests where memory.get(request.key) == nil {
             Task(priority: .utility) { _ = try? await image(for: request, priority: .prefetch) }
         }
+    }
+
+    /// Drops only in-memory decoded bitmaps (leaving disk cache intact) under
+    /// memory pressure or during full-screen playback.
+    public func purgeMemory() {
+        memory.removeAll()
     }
 
     public func removeAll() async {

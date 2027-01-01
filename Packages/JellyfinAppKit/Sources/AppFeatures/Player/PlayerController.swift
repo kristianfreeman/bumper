@@ -134,6 +134,7 @@ final class PlayerController {
                 engine = ready.engine
                 self.plan = plan
                 self.engine = engine
+                recordCrashBreadcrumb(force: true)
                 TraceFile.write("player", "Plan: \(plan.engine.rawValue) \(plan.method.rawValue) — prepared")
                 // The plan knows the stream (a shelf's item often has no frame
                 // rate): ask with it, and wait for the TV's switch before the
@@ -166,6 +167,7 @@ final class PlayerController {
                 if matching { DisplayModeManager.request(for: plan.mediaSource.videoStream) }
                 engine = app.makeEngine(plan.engine)
                 self.engine = engine
+                recordCrashBreadcrumb(force: true)
                 // Only hold on `:start-paused` when overlapping with a real TV
                 // HDMI mode switch on LAN; over the internet (or when tvOS
                 // Match Content is off) start playing immediately so remote VLC
@@ -208,6 +210,7 @@ final class PlayerController {
                     engine = native
                     self.engine = native
                     fellBackToTranscode = true
+                    recordCrashBreadcrumb(force: true)
                     TraceFile.write("player", "Plan fallback: native transcode — \(hlsPlan.url.path())")
                     try await native.load(hlsPlan, autoplay: true)
                     alreadyPlaying = true
@@ -273,9 +276,11 @@ final class PlayerController {
             await applyInitialSubtitles(plan: plan, client: client)
             runLoop()
             watchMemory()
+            recordCrashBreadcrumb(force: true)
             if app.options.seekBench { Task { await SeekBench.run(self) } }
         } catch {
             engine?.stop()
+            recordCrashBreadcrumb(errorMessage: error.localizedDescription, force: true)
             guard phase != .finished, !(error is CancellationError) else { return }
             phase = .failed(error.localizedDescription)
             Self.log.error("Playback failed: \(error.localizedDescription, privacy: .public)")
@@ -337,13 +342,23 @@ final class PlayerController {
         let position = engine?.currentTime ?? .zero
         engine?.stop()
         if let reporter { await reporter.stop(position: position) }
+        if app.standIns == nil && !app.options.mock { CrashSessionStore.shared.clearPlayback() }
         // What was just watched (its place, watched or not) on Home, the
         // libraries and the show's page when you're back there.
         app.contentChanged()
         DisplayModeManager.reset()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         removeRemoteCommands()
+        if let obs = phonePlayPause {
+            NotificationCenter.default.removeObserver(obs)
+            phonePlayPause = nil
+        }
+        thumbnailCache.removeAll()
         PerfRecorder.shared.writeIfChanged()          // TTFF/seek/decode numbers for this play
+    }
+
+    func purgeMemoryCaches() {
+        thumbnailCache.removeAll()
     }
 
     /// 4 Hz housekeeping: subtitles, segments, reporting, end-of-item.
@@ -352,6 +367,7 @@ final class PlayerController {
             var tick = 0
             var blackScreenTicks = 0
             var audioWatchdog = AudioGlitchWatchdog()
+            var playbackMemoryGuard = PlaybackMemoryGuard()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, let engine = self.engine else { return }
@@ -361,6 +377,58 @@ final class PlayerController {
                 if tick % 4 == 0, let reporter = self.reporter {
                     let paused = engine.status == .paused
                     Task { await reporter.progress(position: now, paused: paused) }
+                }
+                if tick % 20 == 0 {
+                    self.recordCrashBreadcrumb()
+                }
+                // General two-stage Jetsam defense for ALL active playback (not just ASS):
+                // stage 1 flushes non-essential caches; stage 2 escapes VLCKit cleanly
+                // to out-of-process AVPlayer HLS (or recycles VLC) before hitting the
+                // tvOS/iOS per-process memory wall.
+                if tick % 4 == 0, self.app.standIns == nil, !self.app.options.mock {
+                    switch playbackMemoryGuard.sample(
+                        engine: engine.kind,
+                        isASSActive: self.drawnASS != nil,
+                        isPaused: engine.status == .paused,
+                        isBackgrounded: self.app.isBackgrounded
+                    ) {
+                    case .none:
+                        break
+                    case .trimCaches(let leftBytes):
+                        let leftMB = leftBytes / 1_048_576
+                        let foot = AvailableMemory.footprint().map { " (app \($0 / 1_048_576) MB)" } ?? ""
+                        Self.log.notice("Playback memory guard: \(leftMB, privacy: .public) MB left — flushing caches")
+                        TraceFile.write("memory", "playback guard: \(leftMB) MB left\(foot) at \(Int(now.seconds))s — flushing caches")
+                        self.app.purgeMemoryCaches()
+                        self.recordCrashBreadcrumb(force: true)
+                    case .escapeVLC(let leftBytes):
+                        let leftMB = leftBytes / 1_048_576
+                        let foot = AvailableMemory.footprint().map { " (app \($0 / 1_048_576) MB)" } ?? ""
+                        let reason = "Playback memory guard: \(leftMB) MB left\(foot) on VLCKit"
+                        Self.log.notice("\(reason, privacy: .public) at \(now.seconds, privacy: .public)s")
+                        TraceFile.write("memory", "\(reason) at \(Int(now.seconds))s — escaping VLCKit")
+                        self.app.purgeMemoryCaches()
+                        self.recordCrashBreadcrumb(force: true)
+                        if let plan = self.plan, plan.method == .directPlay, !plan.url.isFileURL,
+                           !self.fellBackToTranscode, self.app.planner.allowsTranscoding {
+                            let handedOff = await self.handoffToNativeHLS(
+                                from: engine, plan: plan, at: now, reason: reason,
+                                notice: "Switched playback mode to save memory"
+                            )
+                            guard self.phase != .finished, !Task.isCancelled else { return }
+                            if handedOff {
+                                audioWatchdog.reset()
+                                continue
+                            }
+                        }
+                        guard self.phase != .finished, !Task.isCancelled, self.engine === engine else { return }
+                        if engine.kind == .vlc, !self.restartedVLC {
+                            self.restartedVLC = true
+                            await self.switchToVLC(reason: reason, drainOldVLC: true, notice: "Refreshed player to save memory")
+                            audioWatchdog.reset()
+                            continue
+                        }
+                    }
                 }
                 // Runtime black-screen & audio-glitch watchdogs (remote VLC direct play):
                 // if video displays 0 frames OR audio buffers drop/stall persistently,
@@ -408,39 +476,12 @@ final class PlayerController {
                         }
                     }
 
-                    if let reason = fallbackReason, let client = self.client {
+                    if let reason = fallbackReason {
                         TraceFile.write("player", "\(reason) at \(Int(now.seconds))s — falling back to server HLS")
-                        if let hlsPlan = try? await self.app.planner.planTranscode(
-                            item: plan.item, client: client, startPosition: now,
-                            mediaSourceId: plan.mediaSource.id, audioIndex: plan.audioStreamIndex,
-                            subtitleIndex: plan.subtitleStreamIndex,
-                            reason: reason
-                        ), self.phase != .finished, !Task.isCancelled {
-                            let activeSub = self.selectedSubtitle
-                            engine.stop()
-                            AppModel.ensureVideoAudioSession()
-                            let native = self.app.makeEngine(.native)
-                            self.plan = hlsPlan
-                            self.engine = native
-                            self.fellBackToTranscode = true
-                            self.engineLoadedAt = .now
+                        let handedOff = await self.handoffToNativeHLS(from: engine, plan: plan, at: now, reason: reason)
+                        guard self.phase != .finished, !Task.isCancelled else { return }
+                        if handedOff {
                             audioWatchdog.reset()
-                            do {
-                                try await native.load(hlsPlan, autoplay: true)
-                                guard self.phase != .finished, !Task.isCancelled else {
-                                    native.stop()
-                                    return
-                                }
-                                self.attachPictureInPicture(native)
-                                if let activeSub, hlsPlan.mediaSource.subtitleStreams.contains(where: { $0.index == activeSub }) {
-                                    await self.selectSubtitle(activeSub)
-                                }
-                            } catch {
-                                native.stop()
-                                guard self.phase != .finished, !Task.isCancelled else { return }
-                                self.phase = .failed(error.localizedDescription)
-                                return
-                            }
                             continue
                         }
                     }
@@ -488,6 +529,31 @@ final class PlayerController {
                 tick += 1
             }
         }
+    }
+
+    func diagnosticsSummary(errorMessage: String? = nil) -> DiagnosticsReport.PlaybackSummary {
+        let st = engine?.stats ?? EngineStats()
+        return DiagnosticsReport.PlaybackSummary(
+            engine: st.engineName.isEmpty ? (engine?.kind.rawValue ?? "none") : st.engineName,
+            method: st.method.isEmpty ? (plan?.method.rawValue ?? "unknown") : st.method,
+            video: st.video,
+            audio: st.audio,
+            decodedFrames: st.decodedFrames,
+            displayedFrames: st.displayedFrames,
+            droppedFrames: st.droppedFrames,
+            playedAudioBuffers: st.playedAudioBuffers,
+            lostAudioBuffers: st.lostAudioBuffers,
+            audioRoute: AudioSessionReport.sanitizedSummary(),
+            bitrateMbps: st.bitrateMbps,
+            positionSeconds: Int(engine?.currentTime.seconds ?? 0),
+            stalls: st.stalls,
+            errorMessage: errorMessage
+        )
+    }
+
+    private func recordCrashBreadcrumb(errorMessage: String? = nil, force: Bool = false) {
+        guard app.standIns == nil && !app.options.mock else { return }
+        CrashSessionStore.shared.recordPlayback(diagnosticsSummary(errorMessage: errorMessage), force: force)
     }
 
     // MARK: Segments (skip intro / credits)
@@ -1037,12 +1103,92 @@ final class PlayerController {
     /// VLCKit started again once already for this item (see the run loop).
     @ObservationIgnored private var restartedVLC = false
 
-    private func switchToVLC(reason: String) async {
-        guard phase != .finished, let old = engine, var next = plan else { return }
+    /// Hands off active VLC playback cleanly to Apple's native `AVPlayer` HLS
+    /// (preserving current audio/subtitle/rate/pause state, detaching PiP so
+    /// tearing down VLC never ends playback, and rotating `PlaybackReporter`
+    /// to the new `playSessionId`). Returns `true` if handoff took ownership.
+    private func handoffToNativeHLS(
+        from oldEngine: any PlayerEngine,
+        plan oldPlan: PlaybackPlan,
+        at position: Duration,
+        reason: String,
+        notice: String? = nil
+    ) async -> Bool {
+        guard let client else { return false }
+        let activeAudio = oldEngine.selectedAudioTrack ?? oldPlan.audioStreamIndex
+        let activeSub = selectedSubtitle
+        guard var hlsPlan = try? await app.planner.planTranscode(
+            item: oldPlan.item,
+            client: client,
+            startPosition: position,
+            mediaSourceId: oldPlan.mediaSource.id,
+            audioIndex: activeAudio,
+            subtitleIndex: activeSub,
+            reason: reason
+        ) else { return false }
+        guard phase != .finished, !Task.isCancelled, engine === oldEngine else { return true }
+
+        let livePosition = max(oldEngine.currentTime, position)
+        hlsPlan.startPosition = livePosition
+        let wasPaused = oldEngine.status == .paused || app.isBackgrounded
+        let previousRate = oldEngine.rate
+        let preservedFoundSub = foundSubtitle
+
+        detachPictureInPicture(oldEngine)
+        if floatFlow.screenClosed { app.playback = request }
+        floatFlow = PictureInPictureFlow()
+        oldEngine.stop()
+
+        if let oldReporter = reporter {
+            Task { await oldReporter.stop(position: livePosition) }
+            reporter = nil
+        }
+
+        AppModel.ensureVideoAudioSession()
+        let native = app.makeEngine(.native)
+        self.plan = hlsPlan
+        self.engine = native
+        self.fellBackToTranscode = true
+        self.engineLoadedAt = .now
+        recordCrashBreadcrumb(force: true)
+        do {
+            try await native.load(hlsPlan, autoplay: !wasPaused)
+            guard phase != .finished, !Task.isCancelled else {
+                native.stop()
+                return true
+            }
+            if previousRate != 1 { native.setRate(previousRate) }
+            attachPictureInPicture(native)
+            if !isBackground {
+                let nextReporter = PlaybackReporter(client: client, plan: hlsPlan, outbox: app.outbox)
+                reporter = nextReporter
+                Task { await nextReporter.start(position: livePosition) }
+            }
+            if let activeSub, hlsPlan.mediaSource.subtitleStreams.contains(where: { $0.index == activeSub }) {
+                await selectSubtitle(activeSub, remember: false)
+            } else if let preservedFoundSub {
+                foundSubtitle = preservedFoundSub
+            }
+            updateNowPlaying()
+            if let notice { show(notice: notice) }
+            return true
+        } catch {
+            native.stop()
+            guard phase != .finished, !Task.isCancelled else { return true }
+            phase = .failed(error.localizedDescription)
+            return true
+        }
+    }
+
+    private func switchToVLC(reason: String, drainOldVLC: Bool = false, notice: String? = nil) async {
+        guard phase != .finished, !Task.isCancelled, let old = engine, var next = plan else { return }
         let position = max(old.currentTime, old.playheadNow)
         // Paused by the person, not "not moving yet": a hand-off at the very
         // start (AVPlayer not yet playing) left VLCKit paused on frame one.
-        let wasPaused = old.status == .paused && phase == .playing && position > .seconds(1) && !transport.isScrubbing && !isPlaying
+        let wasPaused = (old.status == .paused && phase == .playing && position > .seconds(1) && !transport.isScrubbing && !isPlaying) || app.isBackgrounded
+        let previousRate = old.rate
+        let activeAudio = old.selectedAudioTrack ?? next.audioStreamIndex
+        let activeSub = selectedSubtitle
         Self.log.notice("\(old.kind == .native ? "AVPlayer" : "VLCKit", privacy: .public) → VLCKit at \(position.seconds, privacy: .public)s: \(reason, privacy: .public)")
         TraceFile.write("player", "\(old.kind == .native ? "AVPlayer" : "VLCKit") → a fresh VLCKit at \(Int(position.seconds))s: \(reason)")
         // A floating picture goes with AVPlayer: the screen back for VLCKit's.
@@ -1050,8 +1196,13 @@ final class PlayerController {
         if floatFlow.screenClosed { app.playback = request }
         floatFlow = PictureInPictureFlow()
         old.stop()
+        if drainOldVLC {
+            await VLCEngine.drainTeardown()
+            guard phase != .finished, !Task.isCancelled else { return }
+        }
         next.engine = .vlc
         next.startPosition = position
+        next.audioStreamIndex = activeAudio
         // It was the server's conversion that failed: the file itself, as
         // VLCKit plays it (a disc image has none to play).
         if next.method == .transcode, !next.mediaSource.isDiscImage, let client {
@@ -1063,13 +1214,19 @@ final class PlayerController {
         plan = next
         let engine = app.makeEngine(.vlc)
         self.engine = engine
+        self.engineLoadedAt = .now
         attachPictureInPicture(engine)
+        recordCrashBreadcrumb(force: true)
         do {
             try await engine.load(next, autoplay: !wasPaused)
             guard phase != .finished, !Task.isCancelled else {
                 engine.stop()
                 return
             }
+            if previousRate != 1 { engine.setRate(previousRate) }
+            if let activeSub { await selectSubtitle(activeSub, remember: false) }
+            updateNowPlaying()
+            if let notice { show(notice: notice) }
         } catch {
             engine.stop()
             guard phase != .finished, !(error is CancellationError) else { return }

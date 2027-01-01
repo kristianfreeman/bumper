@@ -322,14 +322,15 @@ public final class VLCEngine: PlayerEngine {
         TraceFile.write("vlc", "audio to \(AudioRoute.description); clock audio; caching \(remote ? 3500 : 500) ms")
         AudioSessionReport.write("opening")
         // Read ahead further and treat forward seeks within it as reads, not
-        // new HTTP requests. Scale prefetch slightly down on iOS to preserve
-        // memory headroom alongside VideoToolbox / ASS subtitles on 3–4 GB phones.
-        #if os(iOS)
-        let lanPrefetchKiB = 32768                               // 32 MiB on phone/iPad
-        let remotePrefetchKiB = 16384                            // 16 MiB remote on phone/iPad
+        // new HTTP requests. Keep remote prefetch bounded to 16 MiB on iOS/tvOS
+        // so VLCKit + VideoToolbox + samplebufferdisplay retain generous Jetsam
+        // headroom on 2–4 GB devices while still caching ~15–20 s of 1080p WAN.
+        #if os(iOS) || os(tvOS)
+        let lanPrefetchKiB = 32768                               // 32 MiB on phone/iPad/TV
+        let remotePrefetchKiB = 16384                            // 16 MiB remote on phone/iPad/TV
         #else
-        let lanPrefetchKiB = 65536                               // 64 MiB on TV/Mac
-        let remotePrefetchKiB = 24576                            // 24 MiB remote on TV/Mac
+        let lanPrefetchKiB = 65536                               // 64 MiB on Mac
+        let remotePrefetchKiB = 24576                            // 24 MiB remote on Mac
         #endif
         media.addOption(":prefetch-buffer-size=\(remote ? remotePrefetchKiB : lanPrefetchKiB)")
         media.addOption(":prefetch-seek-threshold=\(remote ? 524288 : 16777216)")
@@ -523,13 +524,25 @@ public final class VLCEngine: PlayerEngine {
             Self.teardownQueue.async {
                 var ref = dying
                 ref?.stop()
+                ref?.media = nil
                 ref = nil
                 DispatchQueue.main.async {
-                    _ = retainedSurface
+                    withExtendedLifetime(retainedSurface) {}
                 }
             }
         }
         status = .idle
+    }
+
+    /// Waits for any in-flight `VLCMediaPlayer` teardown on `teardownQueue` to
+    /// finish before opening a replacement instance under low-memory pressure,
+    /// avoiding a 2× peak footprint when recycling VLCKit.
+    public static func drainTeardown() async {
+        await withCheckedContinuation { continuation in
+            teardownQueue.async {
+                continuation.resume()
+            }
+        }
     }
 
     public func setVolume(_ volume: Float) {
@@ -826,10 +839,11 @@ public final class VLCEngine: PlayerEngine {
                     TraceFile.write("audio", "VLC lost \(audioLost - prevAudioLost) audio buffer(s) (total \(audioLost) lost, \(audioPlayed) played, route: \(AudioRoute.description))")
                     prevAudioLost = audioLost
                 }
-                // Every few seconds in the trace (10 by default): video + audio health.
+                // Every few seconds in the trace (10 by default): video + audio + memory health.
                 if tick % TraceFile.statsWindow == 0 {
                     let now = (decoded: Int(s.decodedVideo), lost: Int(s.lostPictures), late: Int(s.latePictures), shown: Int(s.displayedPictures), audioPlayed: audioPlayed, audioLost: audioLost)
-                    TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; audio \(now.audioPlayed - last.audioPlayed) played, \(now.audioLost - last.audioLost) lost; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(player.rate)")
+                    let memPart = TraceFile.memoryFootprintMB().map { "; mem \($0) MB" } ?? ""
+                    TraceFile.write("vlc", "\(TraceFile.statsWindow) s: \(now.decoded - last.decoded) decoded, \(now.shown - last.shown) shown, \(now.lost - last.lost) dropped, \(now.late - last.late) late; audio \(now.audioPlayed - last.audioPlayed) played, \(now.audioLost - last.audioLost) lost; \(String(format: "%.1f", Double(s.demuxBitrate) * 8)) Mb/s; rate \(player.rate)\(memPart)")
                     last = now
                 }
                 self.watchDecoder(decoded: Int(s.decodedVideo), displayed: Int(s.displayedPictures), bitrate: Double(s.demuxBitrate) * 8)

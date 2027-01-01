@@ -86,11 +86,18 @@ public enum AvailableMemory {
     public static let fallbackBudget = 4 * 1_073_741_824
 
     @Sendable public static func now() -> Int? {
+        #if !os(macOS) && !targetEnvironment(simulator)
+        // On real iOS/tvOS hardware, `os_proc_available_memory()` returns `0`
+        // when the process has reached or exceeded its Jetsam limit — never
+        // fall through to a synthetic 4 GiB budget in that state.
+        return Int(os_proc_available_memory())
+        #else
         #if !os(macOS)
         let left = os_proc_available_memory()
         if left > 0 { return left }
         #endif
         return footprint().map { fallbackBudget - $0 }
+        #endif
     }
 
     /// The app's physical footprint (what jetsam and Activity Monitor count).
@@ -101,5 +108,140 @@ public enum AvailableMemory {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
         }
         return result == KERN_SUCCESS ? Int(info.phys_footprint) : nil
+    }
+}
+
+/// Two-stage Jetsam / OOM defense for **all** active playback (not only ASS
+/// subtitles). Samples `AvailableMemory.now()` at 1 Hz:
+/// 1. Under `trimThreshold`: flushes in-memory image/content/thumbnail caches
+///    (at most once every `trimCooldown`).
+/// 2. After `postTrimSettle` has elapsed so freed caches can be reclaimed, if
+///    headroom stays under `escapeThreshold` for `criticalSamplesRequired`
+///    consecutive active (non-paused, non-backgrounded) readings on VLCKit
+///    (and not handled by the ASS guard): escapes VLCKit once (handing off to
+///    out-of-process native AVPlayer HLS or recycling VLC) before Jetsam kills
+///    the app cold.
+public struct PlaybackMemoryGuard: Sendable {
+    public enum Action: Sendable, Equatable {
+        case none
+        case trimCaches(leftBytes: Int)
+        case escapeVLC(leftBytes: Int)
+    }
+
+    public let trimThreshold: Int
+    public let escapeThreshold: Int
+    public let trimCooldown: Duration
+    public let postTrimSettle: Duration
+    public let criticalSamplesRequired: Int
+    public let available: @Sendable () -> Int?
+
+    public private(set) var lastTrimAt: ContinuousClock.Instant?
+    public private(set) var hasEscaped = false
+    private var consecutiveCritical = 0
+
+    public init(
+        trimThreshold: Int = PlaybackMemoryGuard.defaultTrimThreshold(),
+        escapeThreshold: Int = PlaybackMemoryGuard.defaultEscapeThreshold(),
+        trimCooldown: Duration = .seconds(30),
+        postTrimSettle: Duration = .seconds(3),
+        criticalSamplesRequired: Int = PlaybackMemoryGuard.defaultCriticalSamplesRequired,
+        available: @escaping @Sendable () -> Int? = AvailableMemory.now
+    ) {
+        self.trimThreshold = trimThreshold
+        self.escapeThreshold = escapeThreshold
+        self.trimCooldown = trimCooldown
+        self.postTrimSettle = postTrimSettle
+        self.criticalSamplesRequired = max(1, criticalSamplesRequired)
+        self.available = available
+    }
+
+    #if os(iOS)
+    public static let defaultCriticalSamplesRequired = 5
+    #else
+    public static let defaultCriticalSamplesRequired = 3
+    #endif
+
+    /// iOS runs closer to system-wide Jetsam headroom than single-app tvOS, so
+    /// keep iOS bounds tighter (`192–320 MiB` trim; `112–192 MiB` escape) and
+    /// tvOS/macOS at `256–512 MiB` trim / `160–320 MiB` escape.
+    public static func defaultTrimThreshold(
+        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        isCompactMobile: Bool = {
+            #if os(iOS)
+            return true
+            #else
+            return false
+            #endif
+        }()
+    ) -> Int {
+        let eighth = Int(physicalMemory / 8)
+        if isCompactMobile {
+            return min(max(eighth, 192 * 1_048_576), 320 * 1_048_576)
+        }
+        return min(max(eighth, 256 * 1_048_576), 512 * 1_048_576)
+    }
+
+    public static func defaultEscapeThreshold(
+        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        isCompactMobile: Bool = {
+            #if os(iOS)
+            return true
+            #else
+            return false
+            #endif
+        }()
+    ) -> Int {
+        if isCompactMobile {
+            let sixteenth = Int(physicalMemory / 16)
+            return min(max(sixteenth, 112 * 1_048_576), 192 * 1_048_576)
+        }
+        let twelfth = Int(physicalMemory / 12)
+        return min(max(twelfth, 160 * 1_048_576), 320 * 1_048_576)
+    }
+
+    public mutating func sample(
+        now: ContinuousClock.Instant = .now,
+        engine: EngineKind,
+        isASSActive: Bool,
+        isPaused: Bool = false,
+        isBackgrounded: Bool = false
+    ) -> Action {
+        guard let left = available() else {
+            consecutiveCritical = 0
+            return .none
+        }
+
+        // Stage 1 (initial trim): always give cache reclamation a chance first.
+        if left < trimThreshold, lastTrimAt == nil {
+            lastTrimAt = now
+            consecutiveCritical = 0
+            return .trimCaches(leftBytes: left)
+        }
+
+        // Stage 2: sustained critical pressure during active VLC playback after
+        // the initial cache trim has had `postTrimSettle` to reclaim memory.
+        // Checked before repeat Stage 1 trims so a 30 s cooldown expiring never
+        // resets `consecutiveCritical` and delays escape.
+        if engine == .vlc, !isASSActive, !isPaused, !isBackgrounded, !hasEscaped,
+           let trimmedAt = lastTrimAt, trimmedAt.duration(to: now) >= postTrimSettle,
+           left < escapeThreshold {
+            consecutiveCritical += 1
+            if consecutiveCritical >= criticalSamplesRequired {
+                hasEscaped = true
+                consecutiveCritical = 0
+                return .escapeVLC(leftBytes: left)
+            }
+        } else if left >= escapeThreshold || engine != .vlc || isASSActive || isPaused || isBackgrounded {
+            consecutiveCritical = 0
+        }
+
+        // Stage 1 (repeat trim on cooldown when not currently escalating Stage 2).
+        if left < trimThreshold, consecutiveCritical == 0,
+           let trimmedAt = lastTrimAt, trimmedAt.duration(to: now) >= trimCooldown {
+            lastTrimAt = now
+            return .trimCaches(leftBytes: left)
+        }
+
+        return .none
     }
 }

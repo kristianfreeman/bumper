@@ -51,7 +51,7 @@ final class SeekHeadProxy: @unchecked Sendable {
     private var activeRelays: [String: [ObjectIdentifier: Relay]] = [:]
     private static let maxRegisteredFiles = 64
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private static let defaultHighWater = 8 << 20
     private static let defaultLowWater = 4 << 20
     #else

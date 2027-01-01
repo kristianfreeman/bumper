@@ -20,6 +20,21 @@
 <main id="main" class="wrap doc">
 <h1 class="display">What's new</h1>
 <p class="updated">Every Bumper release, newest first. Made from the notes testers see in TestFlight.</p>
+<section class="release" aria-labelledby="v0-9-4">
+<h2 id="v0-9-4">0.9.4</h2>
+<p>Prevents mid-playback Apple TV and iPhone memory kills (Jetsam) and makes crash diagnostics capture the crashing session reliably.</p>
+<h3>Memory &amp; playback stability</h3>
+<ul>
+<li>Added a two-stage PlaybackMemoryGuard across Apple TV, iPhone, iPad, and Mac that monitors remaining OS memory headroom during all active playback (not only ASS subtitles): first flushing non-essential image, metadata, and thumbnail caches, then cleanly handing off from VLCKit to Apple's native out-of-process AVPlayer HLS (or recycling the player when offline/local) before tvOS/iOS Jetsam can terminate the app mid-movie.</li>
+<li>Fixed real-hardware memory headroom reporting when available memory hits zero, preserved active audio/subtitle tracks, playback rate, pause state, Picture in Picture, and server play sessions across automatic handoffs, and tightened tvOS remote streaming buffers and VLCKit teardown cleanup.</li>
+<li>Capped in-memory JSON caches, added memory-only cache purging on system memory warnings across all platforms, and fixed notification observer leaks in the player and caches.</li>
+</ul>
+<h3>Crash diagnostics</h3>
+<ul>
+<li>Rotates the previous session's trace log on launch and traps native crash signals and uncaught exceptions (plus MetricKit payloads on iOS and macOS) so Send Crash Diagnostics in Settings always includes the crashing session's signal/backtrace, memory footprint, active playback telemetry, and pre-crash logs — even after Jetsam OOM kills or multiple relaunches.</li>
+<li>Highlights Settings → About as "Send Crash Diagnostics · Ready" whenever an unsubmitted crash snapshot is waiting, strips URLs, IPs, tokens, emails, and user paths, and enforces payload budgets so uploads never fail.</li>
+</ul>
+</section>
 <section class="release" aria-labelledby="v0-9-3">
 <h2 id="v0-9-3">0.9.3</h2>
 <p>Fixed Home screen timeouts on busy Jellyfin servers and away-from-home launches across Apple TV, iPhone, iPad, and Mac.</p>

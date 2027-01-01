@@ -334,6 +334,9 @@ final class AppModel {
     @ObservationIgnored var audiobooks: [String: Audiobook] = [:]
     /// Box-set libraries, shown as a Collections row on Movies (no tab).
     @ObservationIgnored var collectionLibraries: [BaseItem] = []
+    /// True when the previous launch exited uncleanly (crash or Jetsam OOM)
+    /// and its logs/playback telemetry are waiting to be submitted in Settings.
+    private(set) var hasPendingCrashReport = false
     /// True while Home is showing an unreachable/error state so foreground
     /// return (e.g. granting macOS/iOS Local Network permission) bypasses the
     /// 8-second debounce and reloads immediately.
@@ -345,6 +348,10 @@ final class AppModel {
 
     @ObservationIgnored private var prewarmed: [String: (Task<PlaybackPlan, any Error>, ContinuousClock.Instant)] = [:]
     private static let log = Perf.logger("app")
+    /// Guards process-wide crash session startup so multi-window macOS/iPadOS
+    /// launches creating additional `AppModel` instances never re-run
+    /// `beginSession()` and mistake an active first window for a crash.
+    private static let crashSessionStarted = Atomic<Bool>(false)
 
     /// What an in-process view test (Tests/AppFeaturesTests) swaps in, so
     /// a model keeps nothing of the app's or another test's: settings of its
@@ -369,6 +376,15 @@ final class AppModel {
         let built = (Bundle.main.executableURL.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date })
             .map { $0.formatted(.iso8601) } ?? "?"
         MainThreadWatch.start()
+        if standIns == nil && !options.mock {
+            let (exchanged, _) = Self.crashSessionStarted.compareExchange(expected: false, desired: true, ordering: .acquiringAndReleasing)
+            if exchanged {
+                TraceFile.rotateIfNeeded()
+                CrashTrap.install()
+                CrashSessionStore.shared.beginSession()
+            }
+            hasPendingCrashReport = CrashSessionStore.shared.hasPendingCrash
+        }
         TraceFile.write("app", "launch \(PerfRecorder.deviceModel) build \(built) args: \(ProcessInfo.processInfo.arguments.dropFirst().joined(separator: " "))")
         let defaults = standIns?.defaults ?? (options.mock ? UserDefaults(suiteName: "mock")! : .standard)
         downloads = Self.makeDownloads(mock: options.mock, reset: options.reset, directory: standIns?.downloads)
@@ -469,6 +485,13 @@ final class AppModel {
             initialSession = accounts.signIn(server: server, result: MockJellyfinProtocol.authenticationResult)
         }
         self.defaults = defaults
+        #if os(iOS) || os(macOS)
+        if standIns == nil && !options.mock {
+            MetricKitCrashObserver.shared.install { [weak self] in
+                Task { @MainActor in self?.hasPendingCrashReport = true }
+            }
+        }
+        #endif
         configureAudioSession()
         InputTrace.install()
         session = initialSession
@@ -1099,39 +1122,36 @@ final class AppModel {
         let server = session.flatMap { s in accounts.servers.first(where: { $0.id == s.server.id }) ?? s.server }
         let mode = server.map { $0.url.isOnLocalNetwork ? "local" : "remote" } ?? "signed-out"
         let playbackSummary: DiagnosticsReport.PlaybackSummary? = player.map { ctrl in
-            let st = ctrl.engine?.stats ?? EngineStats()
-            return DiagnosticsReport.PlaybackSummary(
-                engine: st.engineName.isEmpty ? (ctrl.engine?.kind.rawValue ?? "none") : st.engineName,
-                method: st.method.isEmpty ? (ctrl.plan?.method.rawValue ?? "unknown") : st.method,
-                video: st.video,
-                audio: st.audio,
-                decodedFrames: st.decodedFrames,
-                displayedFrames: st.displayedFrames,
-                droppedFrames: st.droppedFrames,
-                playedAudioBuffers: st.playedAudioBuffers,
-                lostAudioBuffers: st.lostAudioBuffers,
-                audioRoute: AudioSessionReport.sanitizedSummary(),
-                bitrateMbps: st.bitrateMbps,
-                stalls: st.stalls,
-                errorMessage: playbackError
-            )
+            ctrl.diagnosticsSummary(errorMessage: playbackError)
         } ?? playbackError.map {
             DiagnosticsReport.PlaybackSummary(
                 engine: "unknown", method: "unknown", video: "—", audio: "—",
                 decodedFrames: 0, displayedFrames: 0, droppedFrames: 0,
                 playedAudioBuffers: nil, lostAudioBuffers: nil, audioRoute: AudioSessionReport.sanitizedSummary(),
-                bitrateMbps: nil, stalls: 0,
+                bitrateMbps: nil, positionSeconds: nil, stalls: 0,
                 errorMessage: $0
             )
         }
+        let prev = CrashSessionStore.shared.snapshotForUpload()
         let report = DiagnosticsReport(
             platform: platformName,
             themeId: themes.theme.id,
             connectionMode: mode,
             savedAddressCount: server?.allURLs.count ?? 0,
-            playback: playbackSummary
+            memoryMB: prev.memoryMB,
+            previousMemoryMB: prev.previousMemoryMB,
+            playback: playbackSummary,
+            previousSessionCrashed: prev.previousSessionCrashed,
+            previousCrashDetail: prev.previousCrashDetail,
+            previousPlayback: prev.previousPlayback,
+            previousTraceLines: prev.previousTraceLines.isEmpty ? nil : prev.previousTraceLines
         )
-        return try await DiagnosticsUploader.send(report)
+        let code = try await DiagnosticsUploader.send(report)
+        if prev.previousSessionCrashed {
+            CrashSessionStore.shared.clearPendingCrash()
+            hasPendingCrashReport = false
+        }
+        return code
     }
 
     func didSignIn(_ session: UserSession) {
@@ -1397,6 +1417,7 @@ final class AppModel {
 
     func enterForeground() {
         isBackgrounded = false
+        if standIns == nil && !options.mock { CrashSessionStore.shared.markForeground() }
         refreshFromOtherDevices()
     }
 
@@ -1405,6 +1426,7 @@ final class AppModel {
     /// stay untouched and continue playing via the `audio` background mode.
     func enterBackground() {
         isBackgrounded = true
+        if standIns == nil && !options.mock { CrashSessionStore.shared.markCleanBackground() }
         foregroundRefreshTask?.cancel()
         foregroundRefreshTask = nil
         releasePrepared()
@@ -1413,6 +1435,37 @@ final class AppModel {
         if let floating = floatingPlayer, floating !== player {
             floating.pauseForBackground()
         }
+    }
+
+    /// Clean process termination (`Cmd+Q` on macOS, App Switcher quit on
+    /// iOS/tvOS) often skips `scenePhase == .background`. Mark clean exit and
+    /// flush removal of any live playback breadcrumb so normal quits aren't
+    /// mistaken for crashes on next launch.
+    func handleWillTerminate() {
+        guard standIns == nil && !options.mock else { return }
+        CrashSessionStore.shared.markCleanBackground()
+        CrashSessionStore.shared.clearPlayback()
+        CrashSessionStore.shared.flushIO()
+    }
+
+    /// Drops non-essential in-memory caches (leaving disk caches intact) under
+    /// OS memory warnings or playback memory pressure.
+    func purgeMemoryCaches() {
+        releasePrepared()
+        prewarmed.removeAll()
+        ImagePipeline.shared.purgeMemory()
+        ContentCache.shared.purgeMemory()
+        DetailPrefetcher.shared.clear()
+        player?.purgeMemoryCaches()
+        if let floating = floatingPlayer, floating !== player {
+            floating.purgeMemoryCaches()
+        }
+    }
+
+    func handleMemoryWarning() {
+        let mem = TraceFile.memoryFootprintMB().map { " (app \($0) MB)" } ?? ""
+        TraceFile.write("memory", "system memory warning\(mem): flushing caches")
+        purgeMemoryCaches()
     }
 
     func refreshFromOtherDevices() {

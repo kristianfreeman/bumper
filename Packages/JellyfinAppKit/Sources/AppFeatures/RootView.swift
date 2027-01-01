@@ -7,6 +7,8 @@ import JellyfinAPI
 public import SwiftUI
 #if os(macOS)
 import AppKit
+#elseif os(iOS) || os(tvOS)
+import UIKit
 #endif
 
 /// Public entry point used by the app target.
@@ -155,6 +157,16 @@ struct RootView: View {
         #if os(macOS)
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
             app.handleSystemWake()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            app.handleWillTerminate()
+        }
+        #elseif os(iOS) || os(tvOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            app.handleWillTerminate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            app.handleMemoryWarning()
         }
         #endif
         .fullScreen(item: $app.playback) { request in

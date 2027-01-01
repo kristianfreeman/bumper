@@ -1,6 +1,9 @@
 import Foundation
 import Instrumentation
 import Synchronization
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Stale-while-revalidate store for API responses.
 ///
@@ -11,21 +14,86 @@ import Synchronization
 /// `@MainActor` callers never stall on file I/O or background catalog writes.
 public final class ContentCache: Sendable {
     public static let shared = ContentCache()
+    /// In-memory ceiling for cached JSON payloads (disk cache holds everything).
+    public static let maxMemoryBytes = 16 * 1024 * 1024
+
+    private struct Entry {
+        var data: Data
+        var tick: UInt64
+    }
 
     private struct State {
         let root: URL
         var directory: URL
         var scope: String?
-        var memory: [String: Data] = [:]
+        var memory: [String: Entry] = [:]
+        var memoryBytes = 0
+        var tick: UInt64 = 0
+
+        mutating func insertMemory(_ data: Data, for key: String, limit: Int) {
+            // Never cache a single oversized payload in RAM if it alone exceeds the cap.
+            guard data.count <= limit else {
+                if let old = memory.removeValue(forKey: key) { memoryBytes -= old.data.count }
+                return
+            }
+            tick &+= 1
+            if let old = memory.updateValue(Entry(data: data, tick: tick), forKey: key) {
+                memoryBytes -= old.data.count
+            }
+            memoryBytes += data.count
+            guard memoryBytes > limit else { return }
+            let target = limit * 3 / 4
+            for (k, entry) in memory.sorted(by: { $0.value.tick < $1.value.tick }) where memoryBytes > target {
+                memory.removeValue(forKey: k)
+                memoryBytes -= entry.data.count
+            }
+        }
+
+        mutating func clearMemory() {
+            memory.removeAll()
+            memoryBytes = 0
+        }
     }
 
     private let state: Mutex<State>
+    private let memoryLimitBytes: Int
+    #if canImport(UIKit)
+    nonisolated(unsafe) private var memoryWarningObserver: (any NSObjectProtocol)?
+    #endif
 
-    public init(name: String = "content") {
+    public init(name: String = "content", memoryLimitBytes: Int = ContentCache.maxMemoryBytes) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let base = caches.appending(path: name, directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        state = Mutex(State(root: base, directory: base, scope: nil, memory: [:]))
+        self.memoryLimitBytes = max(0, memoryLimitBytes)
+        self.state = Mutex(State(root: base, directory: base, scope: nil))
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.purgeMemory()
+        }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+        if let observer = unsafe memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        #endif
+    }
+
+    /// Drops only in-memory JSON blobs (disk cache stays intact).
+    public func purgeMemory() {
+        state.withLock { $0.clearMemory() }
+    }
+
+    /// Current in-memory byte count (tests).
+    var currentMemoryBytes: Int {
+        state.withLock { $0.memoryBytes }
     }
 
     /// Synchronously partitions both in-memory and on-disk caches per account
@@ -35,7 +103,7 @@ public final class ContentCache: Sendable {
         let dirToCreate: URL? = state.withLock { s in
             guard s.scope != scope else { return nil }
             s.scope = scope
-            s.memory.removeAll()
+            s.clearMemory()
             if let scope, !scope.isEmpty {
                 s.directory = s.root.appending(path: Self.safeName(scope), directoryHint: .isDirectory)
             } else {
@@ -56,14 +124,20 @@ public final class ContentCache: Sendable {
     @concurrent
     public func value<T: Decodable & Sendable>(_ type: T.Type, for key: String) async -> T? {
         let (cached, url, capturedScope): (Data?, URL, String?) = state.withLock { s in
-            (s.memory[key], s.directory.appending(path: Self.safeName(key) + ".json"), s.scope)
+            if var entry = s.memory[key] {
+                s.tick &+= 1
+                entry.tick = s.tick
+                s.memory[key] = entry
+                return (entry.data, s.directory.appending(path: Self.safeName(key) + ".json"), s.scope)
+            }
+            return (nil, s.directory.appending(path: Self.safeName(key) + ".json"), s.scope)
         }
         let data: Data?
         if let cached {
             data = cached
         } else if let loaded = try? Data(contentsOf: url) {
             state.withLock { s in
-                if s.scope == capturedScope { s.memory[key] = loaded }
+                if s.scope == capturedScope { s.insertMemory(loaded, for: key, limit: memoryLimitBytes) }
             }
             data = loaded
         } else {
@@ -78,7 +152,7 @@ public final class ContentCache: Sendable {
         guard !Task.isCancelled, let data = try? JSONEncoder().encode(value) else { return }
         let (dir, url): (URL, URL) = state.withLock { s in
             guard !Task.isCancelled else { return (s.directory, s.directory) }
-            s.memory[key] = data
+            s.insertMemory(data, for: key, limit: memoryLimitBytes)
             return (s.directory, s.directory.appending(path: Self.safeName(key) + ".json"))
         }
         guard !Task.isCancelled, dir != url else { return }
@@ -89,7 +163,7 @@ public final class ContentCache: Sendable {
     @concurrent
     public func removeAll() async {
         let dir: URL = state.withLock { s in
-            s.memory.removeAll()
+            s.clearMemory()
             return s.directory
         }
         try? FileManager.default.removeItem(at: dir)
@@ -103,7 +177,7 @@ public final class ContentCache: Sendable {
         let (dir, isActive): (URL, Bool) = state.withLock { s in
             let target = s.root.appending(path: Self.safeName(scope), directoryHint: .isDirectory)
             let active = s.scope == scope
-            if active { s.memory.removeAll() }
+            if active { s.clearMemory() }
             return (target, active)
         }
         try? FileManager.default.removeItem(at: dir)

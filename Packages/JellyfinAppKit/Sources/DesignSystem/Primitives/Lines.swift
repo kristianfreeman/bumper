@@ -83,6 +83,8 @@ private struct LineFace: View {
             }
             if let detail {
                 Text(detail).font(.lineSubtitle.monospacedDigit()).foregroundStyle(softInk)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             if opens {
                 Image(systemName: "chevron.right").font(.lineSubtitle.weight(.semibold)).foregroundStyle(softInk.opacity(Dim.secondary))

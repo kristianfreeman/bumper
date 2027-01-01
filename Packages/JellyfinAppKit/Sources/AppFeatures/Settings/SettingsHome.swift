@@ -375,7 +375,13 @@ struct SettingsView: View {
             .action("caches", "Clear Caches", "trash", "Frees space. Artwork reloads from your server.", value: cleared ? "Cleared" : nil) {
                 Task { await ImagePipeline.shared.removeAll(); await ContentCache.shared.removeAll(); cleared = true }
             },
-            .action("diagnostics", "Send Diagnostics", "stethoscope", "Uploads anonymized playback and connection logs (no passwords or server addresses).", value: sendingDiagnostics ? "Sending…" : nil) {
+            .action("diagnostics",
+                    app.hasPendingCrashReport ? "Send Crash Diagnostics" : "Send Diagnostics",
+                    "stethoscope",
+                    app.hasPendingCrashReport
+                        ? "Includes logs from the last crash (no passwords or addresses)."
+                        : "Uploads anonymized playback and connection logs (no passwords or server addresses).",
+                    value: sendingDiagnostics ? "Sending…" : (app.hasPendingCrashReport ? "Ready" : nil)) {
                 guard !sendingDiagnostics else { return }
                 sendingDiagnostics = true
                 Task {
@@ -806,10 +812,16 @@ extension SettingsView {
             .accessibilityIdentifier("setting.\(tile.id)")
         case .action(let value, let run):
             Button(role: tile.id.hasPrefix("remove") ? .destructive : nil, action: run) {
-                HStack {
+                HStack(alignment: .firstTextBaseline) {
                     label(tile)
                     Spacer()
-                    if let value { Text(value).foregroundStyle(theme.secondaryText) }
+                    if let value {
+                        Text(value)
+                            .font(.smallText)
+                            .foregroundStyle(theme.secondaryText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
             }
             .accessibilityIdentifier("setting.\(tile.id)")
